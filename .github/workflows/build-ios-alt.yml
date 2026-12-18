@@ -1,0 +1,62 @@
+name: Build IOS Alt
+run-name: Build IOS Alt (macos-15)
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - master
+      - main
+permissions:
+  contents: write
+jobs:
+  Build_IOS_Alt:
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - uses: subosito/flutter-action@v2
+      with:
+        flutter-version: '3.50.1'
+        channel: 'stable'
+        architecture: x64
+    - name: Select Xcode
+      run: |
+        set -e
+        ls -d /Applications/Xcode*.app
+        if [ -d /Applications/Xcode_26.4.app ]; then
+          sudo xcode-select --switch /Applications/Xcode_26.4.app
+        else
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          sudo xcode-select --switch "$newest"
+        fi
+        xcodebuild -version
+    - run: flutter pub get
+    - run: flutter build ios --release --no-codesign
+    - name: Package unsigned IPA
+      run: |
+        cd build/ios/iphoneos
+        rm -rf Payload app-ios.ipa
+        mkdir -p Payload
+        mv Runner.app Payload/
+        zip -qry app-ios.ipa Payload
+        ls -lh app-ios.ipa
+    - uses: actions/upload-artifact@v4
+      with:
+        name: app-ios.ipa
+        path: build/ios/iphoneos/app-ios.ipa
+    - name: Publish IPA to GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ios-build-${{ github.run_id }}
+        name: PicaComic Video iOS Build ${{ github.run_id }}
+        body: Unsigned iOS IPA built from ${{ github.sha }} (macos-15)
+        files: build/ios/iphoneos/app-ios.ipa
+    - name: Upload IPA to temporary host (fallback)
+      continue-on-error: true
+      run: |
+        cd build/ios/iphoneos
+        echo "== 0x0.st =="
+        curl -sS --max-time 300 -F "file=@app-ios.ipa" https://0x0.st || true
+        echo
+        echo "== temp.sh =="
+        curl -sS --max-time 300 -T app-ios.ipa https://temp.sh/app-ios.ipa || true
+        echo

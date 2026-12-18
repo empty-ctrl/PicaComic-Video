@@ -18,7 +18,17 @@ jobs:
         flutter-version: '3.50.1'
         channel: 'stable'
         architecture: x64
-    - run: sudo xcode-select --switch /Applications/Xcode_26.4.app
+    - name: Select Xcode
+      run: |
+        set -e
+        ls -d /Applications/Xcode*.app
+        if [ -d /Applications/Xcode_26.4.app ]; then
+          sudo xcode-select --switch /Applications/Xcode_26.4.app
+        else
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          sudo xcode-select --switch "$newest"
+        fi
+        xcodebuild -version
     - run: flutter pub get
     - run: flutter build ios --release --no-codesign
     - name: Package unsigned IPA
@@ -36,8 +46,8 @@ jobs:
     - name: Publish IPA to GitHub Release
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: ios-build-${{ github.run_number }}
-        name: PicaComic Video iOS Build ${{ github.run_number }}
+        tag_name: ios-build-${{ github.run_id }}
+        name: PicaComic Video iOS Build ${{ github.run_id }}
         body: Unsigned iOS IPA built from ${{ github.sha }}
         files: build/ios/iphoneos/app-ios.ipa
     - name: Upload IPA to temporary host (fallback)
