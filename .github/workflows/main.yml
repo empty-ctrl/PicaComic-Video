@@ -30,6 +30,18 @@ jobs:
         fi
         xcodebuild -version
     - run: flutter pub get
+    - name: Workaround dead download.onnxruntime.ai (drop unused extensions binary target)
+      run: |
+        set -e
+        PUB="${PUB_CACHE:-$HOME/.pub-cache}"
+        PLUGIN=$(ls -d "$PUB"/git/flutter_onnxruntime-* | head -n 1)
+        echo "plugin: $PLUGIN"
+        PKG_DIR="$PLUGIN/ios/flutter_onnxruntime"
+        rm -rf "$PKG_DIR/onnxruntime-swift-package-manager"
+        git clone --quiet --depth 1 --branch 1.23.1 https://github.com/masicai/onnxruntime-swift-package-manager.git "$PKG_DIR/onnxruntime-swift-package-manager"
+        rm -rf "$PKG_DIR/onnxruntime-swift-package-manager/.git"
+        python3 .github/scripts/patch_onnxruntime_spm.py "$PKG_DIR"
+        grep -n "package(path" "$PKG_DIR/Package.swift"
     - run: flutter build ios --release --no-codesign
     - name: Package unsigned IPA
       run: |
