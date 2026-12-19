@@ -44,6 +44,7 @@ dependencies:
       url: https://github.com/wgh136/photo_view
       ref: a1255d1
   url_launcher: ^6.1.8
+  video_player: ^2.9.2
   path_provider: ^2.0.12
   path: any
   file_selector: ^1.0.1

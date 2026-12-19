@@ -25,6 +25,8 @@ import 'package:pica_comic/foundation/image_translation/translation_store.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/translated_comics_page.dart';
+import 'package:pica_comic/pages/video_site/video_favorites.dart';
+import 'package:pica_comic/pages/video_site/video_favorites_page.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 
 class _SearchBar extends StatelessWidget {
@@ -89,6 +91,7 @@ class MePage extends StatelessWidget {
           buildAccount(1000), // width not critical for Fluent layout here
           buildComicSource(context, 1000),
           buildDownload(context, 1000),
+          buildVideoFavorite(context, 1000),
           const _TranslatedComics(),
           buildLocalAddComic(context, 1000),
           buildImageFavorite(context, 1000),
@@ -124,6 +127,7 @@ class MePage extends StatelessWidget {
                             buildAccount(width),
                             buildComicSource(context, width),
                             buildDownload(context, width),
+                            buildVideoFavorite(context, width),
                             const _TranslatedComics(),
                             buildLocalAddComic(context, width),
                           ],
@@ -146,6 +150,7 @@ class MePage extends StatelessWidget {
                   buildAccount(width),
                   buildComicSource(context, width),
                   buildDownload(context, width),
+                  buildVideoFavorite(context, width),
                   const _TranslatedComics(),
                   buildLocalAddComic(context, width),
                   buildImageFavorite(context, width),
@@ -548,6 +553,22 @@ class MePage extends StatelessWidget {
           title: "已下载".tl,
           badge: DownloadManager().total.toString(),
           onTap: () => context.to(() => const DownloadPage()),
+        );
+      },
+    );
+  }
+
+  Widget buildVideoFavorite(BuildContext context, double width) {
+    return ValueListenableBuilder<int>(
+      valueListenable: VideoFavorites.revision,
+      builder: (context, _, __) {
+        // 懒加载收藏数据，加载完成后 revision 自增会自动刷新数量
+        unawaited(VideoFavorites.ensureLoaded());
+        return _MePageCard(
+          icon: const Icon(Icons.video_library_outlined),
+          title: "视频收藏".tl,
+          badge: VideoFavorites.length.toString(),
+          onTap: () => context.to(() => const VideoFavoritesPage()),
         );
       },
     );

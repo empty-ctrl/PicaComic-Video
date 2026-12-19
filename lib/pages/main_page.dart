@@ -23,7 +23,7 @@ import 'favorites/favorites_page.dart';
 import 'history_page.dart';
 import 'pre_search_page.dart';
 import 'settings/settings_page.dart';
-import 'video_site_page.dart';
+import 'video_site/video_site_page.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'me_page.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
