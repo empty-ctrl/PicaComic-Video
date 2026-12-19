@@ -1,15 +1,33 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
+import 'package:pointycastle/api.dart' show KeyParameter, ParametersWithIV;
+import 'package:pointycastle/block/aes.dart';
+import 'package:pointycastle/block/modes/cbc.dart';
 
 /// 封面图加载器：带浏览器请求头、较长超时、失败重试与内存缓存。
 ///
-/// 不直接用 Image.network，避免默认 HttpClient 的短超时/默认 UA 被图片 CDN 拒绝。
+/// 站点封面 CDN（pic.utukdp.cn 等）下发的图片文件是 AES-128-CBC(PKCS7) 加密后的
+/// 二进制（扩展名仍为 .jpeg/.gif），网页端由 /usr/plugins/tbxw/js/zzz.js 里的
+/// decryptImage() 解密后再显示；这里在下载后做同样的解密，再交给 Image.memory。
+/// 如果以后站点取消加密或更换密钥，会自动识别原图 / 从 zzz.js 重新提取密钥。
 class CoverCache {
-  static const int _maxEntries = 180;
+  static const int _maxEntries = 150;
+
+  /// 默认密钥与 IV（来自 zzz.js：key = 102_53_... 解码，iv = 57_55_... 解码）
+  static const String _defaultKey = 'f5d965df75336270';
+  static const String _defaultIv = '97b60394abc2fbe1';
+
+  /// 候选 [key, iv] 组合，解密成功的一对会被提到最前
+  static final List<List<String>> _pairs = <List<String>>[
+    <String>[_defaultKey, _defaultIv],
+  ];
+
+  static DateTime _lastKeyRefresh = DateTime.fromMillisecondsSinceEpoch(0);
 
   static final Map<String, Uint8List> _memory = <String, Uint8List>{};
   static final Map<String, Future<Uint8List?>> _inflight = {};
@@ -28,6 +46,144 @@ class CoverCache {
     final future = _doFetch(url).whenComplete(() => _inflight.remove(url));
     _inflight[url] = future;
     return future;
+  }
+
+  static bool _isImage(Uint8List d) {
+    if (d.length < 12) {
+      return false;
+    }
+    // JPEG
+    if (d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) {
+      return true;
+    }
+    // PNG
+    if (d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4E && d[3] == 0x47) {
+      return true;
+    }
+    // GIF
+    if (d[0] == 0x47 && d[1] == 0x49 && d[2] == 0x46 && d[3] == 0x38) {
+      return true;
+    }
+    // WebP (RIFF....WEBP)
+    if (d[0] == 0x52 &&
+        d[1] == 0x49 &&
+        d[2] == 0x46 &&
+        d[3] == 0x46 &&
+        d[8] == 0x57 &&
+        d[9] == 0x45 &&
+        d[10] == 0x42 &&
+        d[11] == 0x50) {
+      return true;
+    }
+    // BMP
+    if (d[0] == 0x42 && d[1] == 0x4D) {
+      return true;
+    }
+    // AVIF / HEIC (....ftyp)
+    if (d[4] == 0x66 && d[5] == 0x74 && d[6] == 0x79 && d[7] == 0x70) {
+      return true;
+    }
+    return false;
+  }
+
+  static Uint8List? _aesDecrypt(Uint8List data, String keyStr, String ivStr) {
+    if (data.isEmpty || data.length % 16 != 0) {
+      return null;
+    }
+    try {
+      final key = Uint8List.fromList(utf8.encode(keyStr));
+      final iv = Uint8List.fromList(utf8.encode(ivStr));
+      if (key.length != 16 || iv.length != 16) {
+        return null;
+      }
+      final cipher = CBCBlockCipher(AESEngine())
+        ..init(false, ParametersWithIV<KeyParameter>(KeyParameter(key), iv));
+      final out = Uint8List(data.length);
+      for (var off = 0; off < data.length; off += 16) {
+        cipher.processBlock(data, off, out, off);
+      }
+      // 去除 PKCS7 填充
+      final pad = out.last;
+      if (pad < 1 || pad > 16 || pad > out.length) {
+        return null;
+      }
+      for (var i = out.length - pad; i < out.length; i++) {
+        if (out[i] != pad) {
+          return null;
+        }
+      }
+      return out.sublist(0, out.length - pad);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Uint8List? _decode(Uint8List raw) {
+    if (_isImage(raw)) {
+      return raw;
+    }
+    for (final pair in _pairs) {
+      final dec = _aesDecrypt(raw, pair[0], pair[1]);
+      if (dec != null && _isImage(dec)) {
+        if (!identical(_pairs.first, pair)) {
+          _pairs.remove(pair);
+          _pairs.insert(0, pair);
+        }
+        return dec;
+      }
+    }
+    return null;
+  }
+
+  /// 从站点脚本 zzz.js 中重新提取密钥/IV（形如 '57_55_98_...' 的十进制字符码串）
+  static Future<void> _refreshKey(Dio dio, String base) async {
+    final now = DateTime.now();
+    if (now.difference(_lastKeyRefresh) < const Duration(minutes: 10)) {
+      return;
+    }
+    _lastKeyRefresh = now;
+    try {
+      final res = await dio.get<String>(
+        '$base/usr/plugins/tbxw/js/zzz.js?v=1',
+        options: Options(responseType: ResponseType.plain),
+      );
+      final body = res.data ?? '';
+      if (res.statusCode != 200 || body.isEmpty) {
+        return;
+      }
+      final found = RegExp(r"""['"](\d{2,3}(?:_\d{2,3}){15})['"]""")
+          .allMatches(body)
+          .map((m) => m.group(1)!)
+          .toSet()
+          .toList();
+      if (found.length < 2) {
+        return;
+      }
+      String decode(String s) => String.fromCharCodes(
+            s.split('_').map((e) => int.tryParse(e) ?? 0),
+          );
+      final decoded = found.take(4).map(decode).toList();
+      final fresh = <List<String>>[];
+      for (var i = 0; i < decoded.length; i++) {
+        for (var j = 0; j < decoded.length; j++) {
+          if (i != j) {
+            fresh.add(<String>[decoded[i], decoded[j]]);
+          }
+        }
+      }
+      // 保持已有候选在前，新候选追加在后（已成功的组合会因 _decode 提到最前）
+      for (final p in fresh) {
+        final exists = _pairs.any((e) => e[0] == p[0] && e[1] == p[1]);
+        if (!exists) {
+          _pairs.add(p);
+        }
+      }
+      while (_pairs.length > 8) {
+        _pairs.removeLast();
+      }
+    } catch (_) {
+      // 忽略：继续使用现有密钥
+    }
   }
 
   static Future<Uint8List?> _doFetch(String url) async {
@@ -52,12 +208,20 @@ class CoverCache {
             .timeout(const Duration(seconds: 25));
         final data = res.data;
         if (res.statusCode == 200 && data != null && data.isNotEmpty) {
-          final bytes = Uint8List.fromList(data);
-          _memory[url] = bytes;
-          while (_memory.length > _maxEntries) {
-            _memory.remove(_memory.keys.first);
+          final raw = Uint8List.fromList(data);
+          var decoded = _decode(raw);
+          if (decoded == null) {
+            // 可能是站点更换了密钥，重新从 zzz.js 提取后重试
+            await _refreshKey(dio, base);
+            decoded = _decode(raw);
           }
-          return bytes;
+          if (decoded != null) {
+            _memory[url] = decoded;
+            while (_memory.length > _maxEntries) {
+              _memory.remove(_memory.keys.first);
+            }
+            return decoded;
+          }
         }
       } catch (_) {
         // 重试一次

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
 import 'package:pica_comic/pages/video_site/video_player_page.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
@@ -77,12 +78,19 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (detail == null || detail.parts.isEmpty) {
       return;
     }
-    context.to(() => VideoPlayerPage(
-          parts: detail.parts,
-          initialIndex: index,
-          title: detail.title,
-          item: detail.item,
-        ));
+    final page = VideoPlayerPage(
+      parts: detail.parts,
+      initialIndex: index,
+      title: detail.title,
+      item: detail.item,
+    );
+    // 播放页推到根导航器，盖住主页的底部导航栏，全屏横屏时才是真正的全屏
+    final rootNav = App.navigatorKey.currentState;
+    if (rootNav != null) {
+      rootNav.push(AppPageRoute(builder: (_) => page));
+    } else {
+      context.to(() => page);
+    }
   }
 
   Future<void> _openInBrowser() async {
