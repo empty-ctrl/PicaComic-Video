@@ -419,13 +419,8 @@ class _VideoSitePageState extends State<VideoSitePage>
 
   Future<void> _bootstrap() async {
     await VideoSiteState.ensureLoaded();
-    // 通过"回家的路"自动发现当前可用线路（结果会缓存一段时间）
-    try {
-      final discovered = await VideoSiteLineDiscovery.discover();
-      VideoSiteState.applyDiscoveredLines(discovered);
-    } catch (_) {
-      // 发现失败时使用内置候选线路
-    }
+    // 每次打开页面都重新从"回家的路"发现当前可用线路
+    await _refreshLines();
     if (!mounted) {
       return;
     }
@@ -433,6 +428,34 @@ class _VideoSitePageState extends State<VideoSitePage>
       _selected = VideoSiteState.entryIndex;
       _initialized = true;
     });
+  }
+
+  /// 重新发现最新可用线路；超过 [budget] 未完成则先使用现有候选线路加载，
+  /// 后台继续完成发现并更新缓存。
+  Future<void> _refreshLines(
+      {Duration budget = const Duration(seconds: 8)}) async {
+    try {
+      final discovered = await VideoSiteLineDiscovery.discover(force: true)
+          .timeout(budget);
+      VideoSiteState.applyDiscoveredLines(discovered);
+    } catch (_) {
+      // 发现失败或超时：使用现有候选线路
+    }
+  }
+
+  Future<void> _retryWithDiscovery() async {
+    setState(() {
+      _failed = false;
+      _errorMessage = '';
+      _progress = 0;
+      _loading = true;
+    });
+    await _refreshLines(budget: const Duration(seconds: 10));
+    if (!mounted) {
+      return;
+    }
+    _tried.clear();
+    await _openEntry(_selected);
   }
 
   String get _entryUrl =>
@@ -1035,10 +1058,7 @@ class _VideoSitePageState extends State<VideoSitePage>
                 alignment: WrapAlignment.center,
                 children: [
                   FilledButton.icon(
-                    onPressed: () {
-                      _tried.clear();
-                      _openEntry(_selected);
-                    },
+                    onPressed: _retryWithDiscovery,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     label: Text('重试'.tl),
                   ),
