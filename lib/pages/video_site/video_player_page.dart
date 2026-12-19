@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pica_comic/pages/video_site/video_history.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:video_player/video_player.dart';
@@ -13,6 +14,7 @@ class VideoPlayerPage extends StatefulWidget {
     required this.parts,
     required this.initialIndex,
     required this.title,
+    this.item,
   });
 
   final List<VideoPart> parts;
@@ -21,13 +23,19 @@ class VideoPlayerPage extends StatefulWidget {
 
   final String title;
 
+  /// 所属视频（用于记录观看历史）
+  final VideoItem? item;
+
   @override
   State<VideoPlayerPage> createState() => _VideoPlayerPageState();
 }
 
 class _VideoPlayerPageState extends State<VideoPlayerPage> {
+  static double _lastSpeed = 1.0;
+
   VideoPlayerController? _controller;
   int _index = 0;
+  double _speed = 1.0;
   bool _initializing = true;
   String? _error;
   bool _fullscreen = false;
@@ -38,6 +46,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
   void initState() {
     super.initState();
     _index = widget.initialIndex.clamp(0, widget.parts.length - 1).toInt();
+    _speed = _lastSpeed;
     _initController();
   }
 
@@ -103,12 +112,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
         });
         return;
       }
+      await controller.setPlaybackSpeed(_speed);
       await controller.play();
       if (!mounted || _controller != controller) {
         return;
       }
       setState(() => _initializing = false);
       _showControls();
+      final item = widget.item;
+      if (item != null) {
+        unawaited(VideoHistory.record(item,
+            partIndex: _index, partTitle: part.title));
+      }
     } catch (_) {
       if (!mounted || _controller != controller) {
         return;
@@ -181,6 +196,76 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
     }
     setState(() => _index = index);
     _initController();
+  }
+
+  String _speedText(double v) {
+    if (v == v.roundToDouble()) {
+      return '${v.toStringAsFixed(1)}x';
+    }
+    return '${v}x';
+  }
+
+  void _applySpeed(double v) {
+    setState(() => _speed = v);
+    _lastSpeed = v;
+    final controller = _controller;
+    if (controller != null) {
+      unawaited(controller.setPlaybackSpeed(v));
+    }
+    _showControls();
+  }
+
+  Future<void> _showSpeedSheet() async {
+    _hideTimer?.cancel();
+    const options = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+    final selected = await showModalBottomSheet<double>(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  '播放速度'.tl,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              for (final v in options)
+                ListTile(
+                  dense: true,
+                  title: Text(
+                    _speedText(v),
+                    style: TextStyle(
+                      color: v == _speed ? Colors.amber : Colors.white,
+                      fontWeight:
+                          v == _speed ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                  trailing: v == _speed
+                      ? const Icon(Icons.check_rounded, color: Colors.amber)
+                      : null,
+                  onTap: () => Navigator.of(sheetContext).pop(v),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted) {
+      return;
+    }
+    if (selected != null) {
+      _applySpeed(selected);
+    } else {
+      _showControls();
+    }
   }
 
   String _fmt(Duration d) {
@@ -419,6 +504,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
                           Text(_fmt(duration),
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 12)),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _showSpeedSheet,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 8),
+                              child: Text(
+                                _speedText(_speed),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
                           IconButton(
                             icon: Icon(
                               _fullscreen

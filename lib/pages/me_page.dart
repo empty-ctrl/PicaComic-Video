@@ -27,6 +27,8 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/translated_comics_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
 import 'package:pica_comic/pages/video_site/video_favorites_page.dart';
+import 'package:pica_comic/pages/video_site/video_history.dart';
+import 'package:pica_comic/pages/video_site/video_history_page.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 
 class _SearchBar extends StatelessWidget {
@@ -92,6 +94,7 @@ class MePage extends StatelessWidget {
           buildComicSource(context, 1000),
           buildDownload(context, 1000),
           buildVideoFavorite(context, 1000),
+          buildVideoHistory(context, 1000),
           const _TranslatedComics(),
           buildLocalAddComic(context, 1000),
           buildImageFavorite(context, 1000),
@@ -128,6 +131,7 @@ class MePage extends StatelessWidget {
                             buildComicSource(context, width),
                             buildDownload(context, width),
                             buildVideoFavorite(context, width),
+                            buildVideoHistory(context, width),
                             const _TranslatedComics(),
                             buildLocalAddComic(context, width),
                           ],
@@ -151,6 +155,7 @@ class MePage extends StatelessWidget {
                   buildComicSource(context, width),
                   buildDownload(context, width),
                   buildVideoFavorite(context, width),
+                  buildVideoHistory(context, width),
                   const _TranslatedComics(),
                   buildLocalAddComic(context, width),
                   buildImageFavorite(context, width),
@@ -569,6 +574,22 @@ class MePage extends StatelessWidget {
           title: "视频收藏".tl,
           badge: VideoFavorites.length.toString(),
           onTap: () => context.to(() => const VideoFavoritesPage()),
+        );
+      },
+    );
+  }
+
+  Widget buildVideoHistory(BuildContext context, double width) {
+    return ValueListenableBuilder<int>(
+      valueListenable: VideoHistory.revision,
+      builder: (context, _, __) {
+        // 懒加载历史数据，加载完成后 revision 自增会自动刷新数量
+        unawaited(VideoHistory.ensureLoaded());
+        return _MePageCard(
+          icon: const Icon(Icons.video_collection_outlined),
+          title: "视频历史".tl,
+          badge: VideoHistory.length.toString(),
+          onTap: () => context.to(() => const VideoHistoryPage()),
         );
       },
     );

@@ -81,6 +81,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           parts: detail.parts,
           initialIndex: index,
           title: detail.title,
+          item: detail.item,
         ));
   }
 
