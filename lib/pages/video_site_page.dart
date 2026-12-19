@@ -2,8 +2,13 @@
 ///
 /// 顶部保留网站的全部分类（首页 + 19 个分类 + 回家的路），
 /// 下方使用内置 WebView 加载对应页面，视频在页面内直接播放。
+///
+/// 网站域名会不定期轮换，因此页面启动时会通过"回家的路"地址发布页
+/// 自动发现当前可用线路（地址发布页 -> 最新地址 -> 线路选择页 -> 逐条验证），
+/// 加载失败时还会自动切换到下一条候选线路。
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
@@ -11,25 +16,27 @@ import 'package:pica_comic/utils/app_url_launcher.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// "回家的路"地址发布页（用户指定的入口地址）
-const String kVideoSiteHomewayUrl =
-    'https://d3aoa10o0410wd.zmwpncwd.cc/homeway.html';
+/// "回家的路"地址发布页（按优先级排列，第一条失败会自动尝试下一条）
+const List<String> kVideoSiteHomewayUrls = [
+  'https://d2zewynuu6v93d.cloudfront.net/homeway.html',
+  'https://d3aoa10o0410wd.zmwpncwd.cc/homeway.html',
+];
 
-/// 默认线路（网站域名经常更换，可在页面内切换或通过"回家的路"获取最新地址）
+/// 内置候选线路（自动发现失败时使用；发现成功时以发现结果为准）
 const List<String> kVideoSiteBaseCandidates = [
-  'https://qwe1.uezzdirq.cc',
-  'https://catch.uezzdirq.cc',
-  'https://board.uezzdirq.cc',
-  'https://adult.uezzdirq.cc',
-  'https://line2f6765b9.igxkzazc.cc',
-  'https://line9abd09b2.igxkzazc.cc',
-  'https://line903761c5.igxkzazc.cc',
+  'https://d2zewynuu6v93d.cloudfront.net',
   'https://d1mpo7hcskrpu0.cloudfront.net',
+  'https://line5f9c4460.tvwmkuvby.cc',
+  'https://lined0d4b5eb.tvwmkuvby.cc',
+  'https://auto.gmtygoib.cc',
+  'https://qwe1.gmtygoib.cc',
+  'https://afford.tvwmkuvby.cc',
+  'https://linee79b3869.tvwmkuvby.cc',
 ];
 
 /// 网站的一个分类入口
 class VideoSiteEntry {
-  const VideoSiteEntry(this.name, {this.slug, this.fixedUrl});
+  const VideoSiteEntry(this.name, {this.slug, this.fixedUrls});
 
   /// 分类名称（与网站导航一致）
   final String name;
@@ -38,13 +45,13 @@ class VideoSiteEntry {
   final String? slug;
 
   /// 固定地址（如"回家的路"地址发布页），设置后忽略 [slug]
-  final String? fixedUrl;
+  final List<String>? fixedUrls;
 
-  bool get isFixed => fixedUrl != null;
+  bool get isFixed => fixedUrls != null && fixedUrls!.isNotEmpty;
 
   String urlOf(String baseUrl) {
-    if (fixedUrl != null) {
-      return fixedUrl!;
+    if (isFixed) {
+      return fixedUrls!.first;
     }
     if (slug == null || slug!.isEmpty) {
       return '$baseUrl/';
@@ -75,8 +82,200 @@ const List<VideoSiteEntry> kVideoSiteEntries = [
   VideoSiteEntry('网黄合集', slug: 'whhj'),
   VideoSiteEntry('明星黑料', slug: 'mxhl'),
   VideoSiteEntry('精品AV', slug: 'jpav'),
-  VideoSiteEntry('回家的路', fixedUrl: kVideoSiteHomewayUrl),
+  VideoSiteEntry('回家的路', fixedUrls: kVideoSiteHomewayUrls),
 ];
+
+/// 从"回家的路"地址发布页自动发现当前可用线路。
+class VideoSiteLineDiscovery {
+  static const String _mobileUA =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 '
+      'Mobile/15E148 Safari/604.1';
+
+  static const Duration _cacheTtl = Duration(minutes: 20);
+
+  static List<String> _cached = const [];
+  static DateTime? _cachedAt;
+
+  static final RegExp _urlRe = RegExp(r'''https?://[^\s"'<>\\]+''');
+  static final RegExp _hrefRe = RegExp(r'''href=["'](https?://[^"']+)["']''');
+  static final RegExp _categoryLinkRe =
+      RegExp(r'''https?://([^/"'\s<>]+)/category/''');
+  static final RegExp _shipEntryRe = RegExp(r'^51ship\d+\.com$');
+
+  static bool _isExcludedHost(String host) {
+    if (_shipEntryRe.hasMatch(host)) {
+      return true;
+    }
+    const excluded = [
+      '51sptv.com',
+      '51shipin1.com',
+      '51sp.co',
+      '51baoyang.cc',
+      'telegram.me',
+      't.me',
+      'gitlab.com',
+      'x.com',
+      'twitter.com',
+      'zydjznect.cc',
+      'browsehappy.com',
+      'google.com',
+      'googletagmanager.com',
+      'google-analytics.com',
+      'addtoany.com',
+      'smartxreco.com',
+      'proton.me',
+    ];
+    for (final e in excluded) {
+      if (host == e || host.endsWith('.$e')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 返回当前可用的线路（形如 `https://host`），失败时返回空列表。
+  static Future<List<String>> discover({bool force = false}) async {
+    if (!force &&
+        _cached.isNotEmpty &&
+        _cachedAt != null &&
+        DateTime.now().difference(_cachedAt!) < _cacheTtl) {
+      return _cached;
+    }
+
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 8),
+      followRedirects: true,
+      maxRedirects: 3,
+      validateStatus: (_) => true,
+      headers: const {'User-Agent': _mobileUA},
+    ));
+
+    Future<String?> fetch(String url) async {
+      try {
+        final res = await dio
+            .get<String>(url,
+                options: Options(responseType: ResponseType.plain))
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode == 200 && res.data != null && res.data!.isNotEmpty) {
+          return res.data;
+        }
+      } catch (_) {
+        // 忽略单次请求失败
+      }
+      return null;
+    }
+
+    // 1) 回家的路地址发布页
+    //    - 页面里的"最新地址/备用地址"（形如 51ship4.com）是入口页
+    //    - 页面里指向 /category/ 的链接，其域名本身就是一条可用线路
+    final entryPages = <String>[];
+    final directCandidates = <String>[];
+    void addEntryHost(String host) {
+      if (!_shipEntryRe.hasMatch(host)) {
+        return;
+      }
+      final u = 'https://$host/';
+      if (!entryPages.contains(u)) {
+        entryPages.add(u);
+      }
+    }
+
+    final homeHtmls = await Future.wait(kVideoSiteHomewayUrls.map(fetch));
+    for (final html in homeHtmls) {
+      if (html == null) {
+        continue;
+      }
+      for (final m in _categoryLinkRe.allMatches(html)) {
+        final host = m.group(1)!.toLowerCase();
+        if (_isExcludedHost(host)) {
+          continue;
+        }
+        final base = 'https://$host';
+        if (!directCandidates.contains(base)) {
+          directCandidates.add(base);
+        }
+      }
+      for (final m in _urlRe.allMatches(html)) {
+        final host = Uri.tryParse(m.group(0)!)?.host.toLowerCase() ?? '';
+        addEntryHost(host);
+      }
+    }
+    addEntryHost('51ship4.com');
+    addEntryHost('51ship1.com');
+
+    // 2) 入口页 -> 线路选择页（入口页通常是 JS 跳转页，页面里带有目标链接）
+    final linePages = <String>[];
+    final entryHtmls = await Future.wait(entryPages.take(3).map(fetch));
+    for (final html in entryHtmls) {
+      if (html == null) {
+        continue;
+      }
+      for (final m in _hrefRe.allMatches(html)) {
+        final uri = Uri.tryParse(m.group(1)!);
+        if (uri == null || uri.host.isEmpty) {
+          continue;
+        }
+        final host = uri.host.toLowerCase();
+        if (_isExcludedHost(host)) {
+          continue;
+        }
+        final u = '${uri.scheme}://$host/';
+        if (!linePages.contains(u)) {
+          linePages.add(u);
+        }
+      }
+    }
+
+    // 3) 线路选择页 -> 线路地址列表
+    final candidates = <String>[...directCandidates];
+    final linePageHtmls = await Future.wait(linePages.take(3).map(fetch));
+    for (final html in linePageHtmls) {
+      if (html == null) {
+        continue;
+      }
+      for (final m in _urlRe.allMatches(html)) {
+        final uri = Uri.tryParse(m.group(0)!);
+        if (uri == null || uri.host.isEmpty) {
+          continue;
+        }
+        final host = uri.host.toLowerCase();
+        if (_isExcludedHost(host)) {
+          continue;
+        }
+        final base = '${uri.scheme}://$host';
+        if (!candidates.contains(base)) {
+          candidates.add(base);
+        }
+      }
+    }
+
+    // 4) 逐条验证线路是否真正能打开站点
+    final checkList = candidates.take(12).toList();
+    final checks = await Future.wait(checkList.map((base) async {
+      final html = await fetch('$base/');
+      if (html == null) {
+        return null;
+      }
+      if (html.contains('51视频网') || html.contains('/category/')) {
+        return base;
+      }
+      return null;
+    }));
+    final working = <String>[];
+    for (final base in checks) {
+      if (base != null && !working.contains(base)) {
+        working.add(base);
+      }
+    }
+    if (working.isNotEmpty) {
+      _cached = working;
+      _cachedAt = DateTime.now();
+    }
+    return working;
+  }
+}
 
 /// 页面状态（跨 Tab 切换、跨启动记忆上次的分类与可用线路）
 class VideoSiteState {
@@ -88,6 +287,42 @@ class VideoSiteState {
   static int entryIndex = 0;
 
   static bool _loaded = false;
+
+  static List<String> _discoveredLines = const [];
+
+  /// 当前使用的候选线路（自动发现结果优先）
+  static List<String> get lines =>
+      _discoveredLines.isNotEmpty ? _discoveredLines : kVideoSiteBaseCandidates;
+
+  /// 应用自动发现的结果：新线路放到最前面，若当前线路不在可用列表则切换
+  static void applyDiscoveredLines(List<String> discovered) {
+    if (discovered.isEmpty) {
+      return;
+    }
+    final merged = <String>[...discovered];
+    for (final line in kVideoSiteBaseCandidates) {
+      if (!merged.contains(line)) {
+        merged.add(line);
+      }
+    }
+    _discoveredLines = merged;
+    if (!discovered.contains(baseUrl)) {
+      baseUrl = discovered.first;
+      unawaited(save());
+    }
+  }
+
+  /// 记住一个可用的站点域名（例如从"回家的路"点进新地址后学习到）
+  static void rememberBase(String base) {
+    final changed = base != baseUrl;
+    baseUrl = base;
+    if (_discoveredLines.isNotEmpty && !_discoveredLines.contains(base)) {
+      _discoveredLines = [base, ..._discoveredLines];
+    }
+    if (changed) {
+      unawaited(save());
+    }
+  }
 
   static Future<void> ensureLoaded() async {
     if (_loaded) {
@@ -145,6 +380,9 @@ class _VideoSitePageState extends State<VideoSitePage>
     isInspectable: false,
   );
 
+  /// 单次页面加载的超时时间，超时视为线路不可用
+  static const Duration _loadTimeout = Duration(seconds: 18);
+
   InAppWebViewController? _controller;
   final List<GlobalKey> _chipKeys =
       List.generate(kVideoSiteEntries.length, (_) => GlobalKey());
@@ -158,7 +396,11 @@ class _VideoSitePageState extends State<VideoSitePage>
   bool _canGoBack = false;
   bool _canGoForward = false;
   String? _currentUrl;
+  String? _requestedUrl;
   bool _initialized = false;
+  bool _autoSwitching = false;
+  final Set<String> _tried = {};
+  Timer? _watchdog;
 
   @override
   bool get wantKeepAlive => true;
@@ -169,8 +411,21 @@ class _VideoSitePageState extends State<VideoSitePage>
     _bootstrap();
   }
 
+  @override
+  void dispose() {
+    _watchdog?.cancel();
+    super.dispose();
+  }
+
   Future<void> _bootstrap() async {
     await VideoSiteState.ensureLoaded();
+    // 通过"回家的路"自动发现当前可用线路（结果会缓存一段时间）
+    try {
+      final discovered = await VideoSiteLineDiscovery.discover();
+      VideoSiteState.applyDiscoveredLines(discovered);
+    } catch (_) {
+      // 发现失败时使用内置候选线路
+    }
     if (!mounted) {
       return;
     }
@@ -183,20 +438,49 @@ class _VideoSitePageState extends State<VideoSitePage>
   String get _entryUrl =>
       kVideoSiteEntries[_selected].urlOf(VideoSiteState.baseUrl);
 
-  Future<void> _openEntry(int index, {bool remember = true}) async {
-    final url = kVideoSiteEntries[index].urlOf(VideoSiteState.baseUrl);
-    if (remember) {
-      VideoSiteState.entryIndex = index;
-      unawaited(VideoSiteState.save());
+  void _startWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = Timer(_loadTimeout, () {
+      if (!mounted) {
+        return;
+      }
+      if (_loading && !_failed) {
+        _handleLoadError('连接超时'.tl);
+      }
+    });
+  }
+
+  void _stopWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = null;
+  }
+
+  String? _nextUntriedLine() {
+    for (final line in VideoSiteState.lines) {
+      if (!_tried.contains(line)) {
+        return line;
+      }
     }
+    return null;
+  }
+
+  Future<void> _openEntry(int index) async {
+    final entry = kVideoSiteEntries[index];
+    final url = entry.urlOf(VideoSiteState.baseUrl);
+    VideoSiteState.entryIndex = index;
+    unawaited(VideoSiteState.save());
+    _tried.clear();
     setState(() {
       _selected = index;
+      _requestedUrl = url;
       _failed = false;
       _errorMessage = '';
       _progress = 0;
       _loading = true;
+      _autoSwitching = false;
     });
     _scrollChipIntoView(index);
+    _startWatchdog();
     final controller = _controller;
     if (controller != null) {
       await controller.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
@@ -219,23 +503,25 @@ class _VideoSitePageState extends State<VideoSitePage>
 
   Future<void> _reload() async {
     if (_failed) {
-      await _openEntry(_selected, remember: false);
+      _tried.clear();
+      await _openEntry(_selected);
     } else {
       await _controller?.reload();
     }
   }
 
   Future<void> _switchLine() async {
-    final index = kVideoSiteBaseCandidates.indexOf(VideoSiteState.baseUrl);
-    final next = kVideoSiteBaseCandidates[
-        (index + 1) % kVideoSiteBaseCandidates.length];
+    final lines = VideoSiteState.lines;
+    final index = lines.indexOf(VideoSiteState.baseUrl);
+    final next = lines[(index + 1) % lines.length];
     VideoSiteState.baseUrl = next;
     unawaited(VideoSiteState.save());
+    _tried.clear();
     if (kVideoSiteEntries[_selected].isFixed) {
       // 固定地址页不依赖线路，切换线路后回到首页
       await _openEntry(0);
     } else {
-      await _openEntry(_selected, remember: false);
+      await _openEntry(_selected);
     }
   }
 
@@ -252,15 +538,56 @@ class _VideoSitePageState extends State<VideoSitePage>
     await AppUrlLauncher.launchExternalUrl(url);
   }
 
+  /// 主页面加载失败（断网、域名失效、超时、5xx）：
+  /// 自动切换到下一条未尝试过的线路（或下一个"回家的路"地址），
+  /// 全部失败后才显示错误面板。
   void _handleLoadError(String message) {
+    _stopWatchdog();
     if (!mounted) {
       return;
+    }
+    final entry = kVideoSiteEntries[_selected];
+    String? nextUrl;
+    if (entry.isFixed) {
+      _tried.add('fixed:${_requestedUrl ?? entry.urlOf(VideoSiteState.baseUrl)}');
+      for (final u in entry.fixedUrls!) {
+        if (!_tried.contains('fixed:$u')) {
+          nextUrl = u;
+          break;
+        }
+      }
+    } else {
+      _tried.add(VideoSiteState.baseUrl);
+      final next = _nextUntriedLine();
+      if (next != null) {
+        VideoSiteState.baseUrl = next;
+        unawaited(VideoSiteState.save());
+        nextUrl = entry.urlOf(next);
+      }
+    }
+    if (nextUrl != null) {
+      setState(() {
+        _requestedUrl = nextUrl;
+        _failed = false;
+        _errorMessage = '';
+        _progress = 0;
+        _loading = true;
+        _autoSwitching = true;
+      });
+      _startWatchdog();
+      final controller = _controller;
+      if (controller != null) {
+        unawaited(controller.loadUrl(
+            urlRequest: URLRequest(url: WebUri(nextUrl))));
+        return;
+      }
     }
     setState(() {
       _failed = true;
       _loading = false;
       _progress = 0;
       _errorMessage = message;
+      _autoSwitching = false;
     });
   }
 
@@ -270,7 +597,13 @@ class _VideoSitePageState extends State<VideoSitePage>
     if (host.isEmpty) {
       return true;
     }
-    const suffixes = ['uezzdirq.cc', 'igxkzazc.cc', 'zmwpncwd.cc'];
+    const suffixes = [
+      'uezzdirq.cc',
+      'igxkzazc.cc',
+      'zmwpncwd.cc',
+      'tvwmkuvby.cc',
+      'gmtygoib.cc',
+    ];
     for (final suffix in suffixes) {
       if (host == suffix || host.endsWith('.$suffix')) {
         return true;
@@ -283,7 +616,15 @@ class _VideoSitePageState extends State<VideoSitePage>
     }
     final baseHost =
         Uri.tryParse(VideoSiteState.baseUrl)?.host.toLowerCase() ?? '';
-    return baseHost.isNotEmpty && host == baseHost;
+    if (baseHost.isNotEmpty && host == baseHost) {
+      return true;
+    }
+    for (final line in VideoSiteState.lines) {
+      if (Uri.tryParse(line)?.host.toLowerCase() == host) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// 当用户通过"回家的路"等入口进入网站内容页时，自动学习当前可用域名，
@@ -307,11 +648,7 @@ class _VideoSitePageState extends State<VideoSitePage>
     if (!looksLikeSite) {
       return;
     }
-    final newBase = '${uri.scheme}://${uri.host}';
-    if (newBase != VideoSiteState.baseUrl) {
-      VideoSiteState.baseUrl = newBase;
-      unawaited(VideoSiteState.save());
-    }
+    VideoSiteState.rememberBase('${uri.scheme}://${uri.host}');
   }
 
   Future<void> _syncHistoryState(InAppWebViewController controller) async {
@@ -331,7 +668,22 @@ class _VideoSitePageState extends State<VideoSitePage>
     super.build(context);
     final scheme = Theme.of(context).colorScheme;
     if (!_initialized) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 12),
+            Text(
+              '正在获取最新线路…'.tl,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      );
     }
     return Column(
       children: [
@@ -492,6 +844,7 @@ class _VideoSitePageState extends State<VideoSitePage>
               if (!mounted) {
                 return;
               }
+              _startWatchdog();
               setState(() {
                 _loading = true;
                 _failed = false;
@@ -500,14 +853,17 @@ class _VideoSitePageState extends State<VideoSitePage>
               });
             },
             onLoadStop: (controller, url) async {
+              _stopWatchdog();
               final title = await controller.getTitle() ?? '';
               if (!mounted) {
                 return;
               }
+              _tried.clear();
               setState(() {
                 _loading = false;
                 _progress = 1;
                 _failed = false;
+                _autoSwitching = false;
                 _title = title;
                 _currentUrl = url?.toString() ?? _currentUrl;
               });
@@ -584,13 +940,15 @@ class _VideoSitePageState extends State<VideoSitePage>
               if (description.toLowerCase().contains('cancel')) {
                 return;
               }
-              if (request.isForMainFrame == true) {
+              // iOS 上该回调只针对页面级导航；Android 上过滤子资源错误
+              if (request.isForMainFrame != false) {
                 _handleLoadError(description);
               }
             },
             onReceivedHttpError: (controller, request, errorResponse) {
               final status = errorResponse.statusCode ?? 0;
-              if (request.isForMainFrame == true && status >= 400) {
+              // 5xx 通常说明线路异常，自动切换；4xx 交给网站页面自己展示
+              if (request.isForMainFrame == true && status >= 500) {
                 _handleLoadError('HTTP $status');
               }
             },
@@ -604,6 +962,30 @@ class _VideoSitePageState extends State<VideoSitePage>
             child: LinearProgressIndicator(
               value: _progress > 0 ? _progress : null,
               minHeight: 2,
+            ),
+          ),
+        if (_autoSwitching && !_failed)
+          Positioned(
+            top: 10,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Material(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(20),
+                elevation: 2,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  child: Text(
+                    '当前线路不可用，正在自动切换线路…'.tl,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         if (_failed)
@@ -640,8 +1022,8 @@ class _VideoSitePageState extends State<VideoSitePage>
               const SizedBox(height: 6),
               Text(
                 _errorMessage.isEmpty
-                    ? '当前线路可能已失效，请尝试切换线路，或打开"回家的路"获取最新地址。'.tl
-                    : '${'当前线路可能已失效'.tl}：$_errorMessage',
+                    ? '已尝试所有线路仍无法打开，请检查网络后重试，或打开"回家的路"获取最新地址。'.tl
+                    : '已尝试所有线路仍无法打开（$_errorMessage），请检查网络后重试，或打开"回家的路"获取最新地址。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall
                     ?.copyWith(color: scheme.onSurfaceVariant),
@@ -653,7 +1035,10 @@ class _VideoSitePageState extends State<VideoSitePage>
                 alignment: WrapAlignment.center,
                 children: [
                   FilledButton.icon(
-                    onPressed: () => _openEntry(_selected, remember: false),
+                    onPressed: () {
+                      _tried.clear();
+                      _openEntry(_selected);
+                    },
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     label: Text('重试'.tl),
                   ),
