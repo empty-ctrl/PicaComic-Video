@@ -3,6 +3,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
+import 'package:pica_comic/pages/video_site/video_list_page.dart';
 import 'package:pica_comic/pages/video_site/video_player_page.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:pica_comic/pages/video_site/video_widgets.dart';
@@ -40,8 +41,25 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     setState(() => _isFav = VideoFavorites.contains(widget.item.path));
   }
 
+  /// 详情加载后用详情页的标题/封面/日期补全列表项（从搜索进入时列表项可能没有标题）
+  VideoItem _resolvedItem(VideoDetail detail) {
+    final item = detail.item;
+    final cover = item.cover.isNotEmpty
+        ? item.cover
+        : (detail.cover.isNotEmpty ? detail.cover : item.cover);
+    return VideoItem(
+      path: item.path,
+      title: item.title.isNotEmpty ? item.title : detail.title,
+      cover: cover,
+      date: item.date ?? detail.date,
+    );
+  }
+
   Future<void> _toggleFav() async {
-    final fav = await VideoFavorites.toggle(widget.item);
+    final detail = _detail;
+    final fav = await VideoFavorites.toggle(
+      detail != null ? _resolvedItem(detail) : widget.item,
+    );
     if (!mounted) {
       return;
     }
@@ -82,7 +100,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       parts: detail.parts,
       initialIndex: index,
       title: detail.title,
-      item: detail.item,
+      item: _resolvedItem(detail),
     );
     // 播放页推到根导航器，盖住主页的底部导航栏，全屏横屏时才是真正的全屏
     final rootNav = App.navigatorKey.currentState;
@@ -96,6 +114,107 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   Future<void> _openInBrowser() async {
     final url = '${VideoSiteState.baseUrl}${widget.item.path}';
     await AppUrlLauncher.launchExternalUrl(url);
+  }
+
+  void _openTag(VideoTag tag) {
+    context.to(
+      () => VideoListPage(
+        title: '#${tag.name}',
+        loader: (page) =>
+            VideoSiteApi.fetchTagListing(tag: tag.name, page: page),
+      ),
+    );
+  }
+
+  /// 播放列表项（正文中的视频分段、底部「播放列表」共用）
+  Widget _buildPartTile(BuildContext context, VideoDetail detail, int i,
+      {bool compact = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: EdgeInsets.only(bottom: compact ? 6 : 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ListTile(
+        dense: compact,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        leading: Icon(
+          Icons.play_circle_outline,
+          color: scheme.primary,
+          size: compact ? 26 : 28,
+        ),
+        title: Text(
+          compact
+              ? detail.parts[i].title
+              : (detail.parts.length == 1 ? '播放视频'.tl : '第 ${i + 1} 段'),
+          maxLines: compact ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: compact ? 13.5 : 14.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        subtitle: !compact && detail.parts.length > 1
+            ? Text(
+                detail.parts[i].title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            : null,
+        trailing: Icon(Icons.chevron_right_rounded, color: scheme.outline),
+        onTap: () => _play(i),
+      ),
+    );
+  }
+
+  /// 正文内容块：段落文字 / 小标题 / 正文图片（解密后显示）/ 嵌入式视频分段
+  Widget _buildBlock(
+      BuildContext context, VideoDetail detail, VideoBlock block) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    switch (block.type) {
+      case VideoBlockType.heading:
+        return Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 6),
+          child: Text(
+            block.text,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              height: 1.35,
+            ),
+          ),
+        );
+      case VideoBlockType.paragraph:
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            block.text,
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(height: 1.6, color: scheme.onSurface),
+          ),
+        );
+      case VideoBlockType.image:
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: VideoBodyImage(url: block.url),
+        );
+      case VideoBlockType.video:
+        final idx = block.partIndex;
+        if (idx < 0 || idx >= detail.parts.length) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: _buildPartTile(context, detail, idx, compact: true),
+        );
+    }
   }
 
   @override
@@ -164,6 +283,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         detail.category!,
       if (detail.displayDate.isNotEmpty) detail.displayDate,
     ];
+    final coverUrl = _resolvedItem(detail).cover;
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
       children: [
@@ -175,7 +295,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               child: SizedBox(
                 width: 132,
                 height: 84,
-                child: VideoCover(url: widget.item.cover, iconSize: 26),
+                child: VideoCover(url: coverUrl, iconSize: 26),
               ),
             ),
             const SizedBox(width: 12),
@@ -202,6 +322,20 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             ),
           ],
         ),
+        if (detail.parts.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          // 主播放按钮：直接播放第一段
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => _play(0),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: Text(
+                detail.parts.length == 1 ? '立即播放'.tl : '从第 1 段开始播放'.tl,
+              ),
+            ),
+          ),
+        ],
         if (detail.tags.isNotEmpty) ...[
           const SizedBox(height: 12),
           Wrap(
@@ -209,38 +343,54 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             runSpacing: 6,
             children: [
               for (final tag in detail.tags)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    '#$tag',
+                ActionChip(
+                  label: Text(
+                    '#${tag.name}',
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: scheme.onSurfaceVariant,
+                      color: scheme.onSecondaryContainer,
                     ),
                   ),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  backgroundColor: scheme.surfaceContainerHighest,
+                  side: BorderSide.none,
+                  tooltip: '查看同类标签'.tl,
+                  onPressed: () => _openTag(tag),
                 ),
             ],
           ),
         ],
-        if (detail.description.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(
-            '简介'.tl,
-            style: theme.textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 6),
+        const SizedBox(height: 16),
+        Text(
+          '简介'.tl,
+          style: theme.textTheme.titleSmall
+              ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        if (detail.blocks.isNotEmpty)
+          // 完整正文：段落文字 + 小标题 + 正文图片 + 嵌入的视频分段（按页面原顺序全量显示）
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final block in detail.blocks)
+                _buildBlock(context, detail, block),
+            ],
+          )
+        else if (detail.description.isNotEmpty)
           Text(
             detail.description,
             style: theme.textTheme.bodyMedium
                 ?.copyWith(height: 1.55, color: scheme.onSurfaceVariant),
+          )
+        else
+          Text(
+            '暂无简介'.tl,
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
           ),
-        ],
         const SizedBox(height: 18),
         Row(
           children: [
@@ -284,43 +434,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           )
         else
           for (var i = 0; i < detail.parts.length; i++)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                leading: Icon(
-                  Icons.play_circle_outline,
-                  color: scheme.primary,
-                  size: 28,
-                ),
-                title: Text(
-                  detail.parts.length == 1 ? '播放视频'.tl : '第 ${i + 1} 段',
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                subtitle: detail.parts.length > 1
-                    ? Text(
-                        detail.parts[i].title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      )
-                    : null,
-                trailing: Icon(Icons.chevron_right_rounded, color: scheme.outline),
-                onTap: () => _play(i),
-              ),
-            ),
+            _buildPartTile(context, detail, i),
       ],
     );
   }

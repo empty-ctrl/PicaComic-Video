@@ -88,7 +88,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
             const SliverHitomiSettings(),
           if (appdata.appSettings.isComicSourceEnabled("htmanga"))
             const SliverHtSettings(),
-          for (var source in ComicSource.sources.where((e) => !e.isBuiltIn))
+          for (var source in ComicSource.sources.where((e) => !e.isBuiltIn && !e.isEmbedded))
             _SliverComicSource(
               key: ValueKey(source.key),
               source: source,
@@ -360,7 +360,7 @@ Future<int> checkComicSourceUpdate() async {
     versions[source['key']] = source['version'];
   }
   var shouldUpdate = <String>[];
-  for (var source in ComicSource.sources.where((e) => !e.isBuiltIn)) {
+  for (var source in ComicSource.sources.where((e) => !e.isBuiltIn && !e.isEmbedded)) {
     if (versions.containsKey(source.key) &&
         versions[source.key] != source.version) {
       shouldUpdate.add(source.key);

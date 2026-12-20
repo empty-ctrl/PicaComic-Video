@@ -117,6 +117,52 @@ class VideoPart {
   final String type;
 }
 
+/// 正文内容块的类型
+enum VideoBlockType { paragraph, heading, image, video }
+
+/// 正文内容块：段落文字 / 小标题 / 正文图片 / 视频分段（对应 [VideoDetail.parts] 的下标）
+class VideoBlock {
+  VideoBlock.paragraph(this.text)
+      : type = VideoBlockType.paragraph,
+        url = '',
+        partIndex = -1;
+
+  VideoBlock.heading(this.text)
+      : type = VideoBlockType.heading,
+        url = '',
+        partIndex = -1;
+
+  VideoBlock.image(this.url)
+      : type = VideoBlockType.image,
+        text = '',
+        partIndex = -1;
+
+  VideoBlock.video(this.partIndex)
+      : type = VideoBlockType.video,
+        text = '',
+        url = '';
+
+  final VideoBlockType type;
+
+  final String text;
+
+  /// 正文图片的真实地址（绝对 URL）
+  final String url;
+
+  /// 视频分段在 [VideoDetail.parts] 中的下标
+  final int partIndex;
+}
+
+/// 视频标签（带标签列表页链接）
+class VideoTag {
+  VideoTag({required this.name, required this.path});
+
+  final String name;
+
+  /// 标签列表页路径，形如 `/tag/%E9%BB%91%E4%B8%9D/`
+  final String path;
+}
+
 /// 视频详情
 class VideoDetail {
   VideoDetail({
@@ -124,8 +170,10 @@ class VideoDetail {
     required this.title,
     this.date,
     this.description = '',
+    this.cover = '',
     this.category,
     this.tags = const [],
+    this.blocks = const [],
     this.parts = const [],
   });
 
@@ -135,11 +183,18 @@ class VideoDetail {
 
   final String? date;
 
+  /// 摘要（JSON-LD / meta description，正文块为空时兜底显示）
   final String description;
+
+  /// 详情页封面（列表封面为空时兜底）
+  final String cover;
 
   final String? category;
 
-  final List<String> tags;
+  final List<VideoTag> tags;
+
+  /// 完整正文（按原页面顺序：段落文字、小标题、正文图片、视频分段）
+  final List<VideoBlock> blocks;
 
   final List<VideoPart> parts;
 
@@ -570,13 +625,319 @@ class VideoSiteApi {
     return VideoListing(items: items, page: page, totalPages: totalPages);
   }
 
-  /// 拉取视频详情（标题、简介、标签、全部分段的 m3u8 地址）
+  /// 标签列表页路径：`/tag/<urlencoded>/`（第 2 页起为 `/tag/<urlencoded>/<page>/`）
+  static String tagPath(String tag, int page) {
+    final base = '/tag/${Uri.encodeComponent(tag)}/';
+    return page <= 1 ? base : '$base$page/';
+  }
+
+  /// 搜索结果页路径：`/search/<urlencoded>/`（第 2 页起为 `/search/<urlencoded>/<page>/`）
+  static String searchPath(String keyword, int page) {
+    final base = '/search/${Uri.encodeComponent(keyword)}/';
+    return page <= 1 ? base : '$base$page/';
+  }
+
+  /// 按站点搜索脚本（/usr/search/search.js）的规则清洗关键词：
+  /// 仅保留中文（最多 20 个）和字母数字（最多 30 个）。
+  static String sanitizeSearchKeyword(String keyword) {
+    final out = StringBuffer();
+    var cn = 0;
+    var en = 0;
+    for (final rune in keyword.runes) {
+      if (rune >= 0x4e00 && rune <= 0x9fa5) {
+        if (cn < 20) {
+          out.writeCharCode(rune);
+          cn++;
+        }
+      } else if ((rune >= 0x30 && rune <= 0x39) ||
+          (rune >= 0x41 && rune <= 0x5a) ||
+          (rune >= 0x61 && rune <= 0x7a)) {
+        if (en < 30) {
+          out.writeCharCode(rune);
+          en++;
+        }
+      }
+    }
+    return out.toString();
+  }
+
+  /// 拉取标签对应的视频列表（与分类列表结构一致）
+  static Future<VideoListing?> fetchTagListing({
+    required String tag,
+    required int page,
+  }) async {
+    final html = await _getHtml(tagPath(tag, page));
+    if (html == null) {
+      return null;
+    }
+    return parseListing(html, page);
+  }
+
+  /// 拉取搜索结果列表（与分类列表结构一致）
+  static Future<VideoListing?> fetchSearchListing({
+    required String keyword,
+    required int page,
+  }) async {
+    final sanitized = sanitizeSearchKeyword(keyword);
+    if (sanitized.isEmpty) {
+      return VideoListing(items: const [], page: 1, totalPages: 1);
+    }
+    final html = await _getHtml(searchPath(sanitized, page));
+    if (html == null) {
+      return null;
+    }
+    return parseListing(html, page);
+  }
+
+  /// 拉取视频详情（标题、完整正文、标签、全部分段的 m3u8 地址）
   static Future<VideoDetail?> fetchDetail(VideoItem item) async {
     final html = await _getHtml(item.path);
     if (html == null) {
       return null;
     }
     return parseDetail(html, item);
+  }
+
+  /// 规范化正文图片地址：优先取真实地址属性（data-xkrkllgl / z-image-loader-url），
+  /// 跳过站点素材（/usr/...）与空值；返回绝对 URL，无效时返回空字符串。
+  static String _resolveBodyImage(dynamic img) {
+    if (img == null) {
+      return '';
+    }
+    String pick(String? v) {
+      final s = (v ?? '').trim();
+      if (s.isEmpty) {
+        return '';
+      }
+      if (s.startsWith('//')) {
+        return 'https:$s';
+      }
+      if (s.startsWith('http://') || s.startsWith('https://')) {
+        return s;
+      }
+      return '';
+    }
+
+    final attrs = img.attributes as Map? ?? const {};
+    for (final key in const [
+      'data-xkrkllgl',
+      'z-image-loader-url',
+      'data-src',
+      'data-original',
+      'data-lazy-src',
+      'src',
+    ]) {
+      final v = pick(attrs[key]?.toString());
+      if (v.isNotEmpty) {
+        return v;
+      }
+    }
+    return '';
+  }
+
+  /// 解析一个 dplayer 节点为视频分段；解析失败返回 null
+  static VideoPart? _parseDPlayer(dynamic dp) {
+    final raw = dp.attributes['data-config']?.toString();
+    if (raw == null || raw.isEmpty) {
+      return null;
+    }
+    try {
+      final cfg = jsonDecode(raw);
+      if (cfg is! Map) {
+        return null;
+      }
+      final video = cfg['video'];
+      if (video is! Map) {
+        return null;
+      }
+      final url = (video['url'] ?? '').toString().trim();
+      if (url.isEmpty) {
+        return null;
+      }
+      final type = (video['type'] ?? 'hls').toString();
+      var partTitle = (dp.attributes['data-video_title'] ?? '').trim();
+      if (partTitle.isEmpty) {
+        partTitle = '视频';
+      }
+      return VideoPart(title: partTitle, url: url, type: type);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 判断节点是否是需要跳过的非正文区域（广告面板、推荐列表、分享、版权、标签、脚本等）
+  static bool _isExcludedNode(dynamic node) {
+    final name = node.localName;
+    if (name == 'table' || name == 'style' || name == 'script') {
+      return true;
+    }
+    if (name != 'div' && name != 'section' && name != 'p') {
+      return false;
+    }
+    final cls = (node.attributes['class'] ?? '').toString();
+    final parts = cls.split(RegExp(r'\s+')).toSet();
+    if (name == 'p') {
+      return parts.contains('content-copyright') ||
+          parts.contains('detail-address-tip') ||
+          parts.contains('share-box');
+    }
+    if (name == 'section') {
+      return parts.contains('detail-top') ||
+          parts.contains('detail-address-panel') ||
+          parts.contains('detail-bottom');
+    }
+    const excludedClasses = {
+      'txt-apps',
+      'detail-address-card',
+      'detail-address-panel',
+      'detail-top',
+      'detail-bottom',
+      'share-box',
+      'share-box--wishwall',
+      'xqbj-recommand-list-cotainer',
+      'tags',
+      'content-copyright',
+    };
+    if (parts.any(excludedClasses.contains)) {
+      return true;
+    }
+    if (parts.any((e) => e.startsWith('xqbj-recommand'))) {
+      return true;
+    }
+    return false;
+  }
+
+  static String _cleanText(String s) =>
+      s.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// 过滤正文里的推广小标题（如 "🔥 热门吃瓜"）
+  static bool _isPromoText(String t) {
+    final s = t.replaceAll(RegExp(r'[\s\uFE0F]'), '');
+    return s == '🔥热门吃瓜' || s == '热门吃瓜' || s == '🔥热门';
+  }
+
+  static void _addParagraph(List<VideoBlock> blocks, String text) {
+    final t = _cleanText(text);
+    if (t.isEmpty || _isPromoText(t)) {
+      return;
+    }
+    blocks.add(VideoBlock.paragraph(t));
+  }
+
+  static bool _isDPlayer(dynamic node) {
+    if (node.localName != 'div') {
+      return false;
+    }
+    final cls = (node.attributes['class'] ?? '').toString();
+    return cls.split(RegExp(r'\s+')).contains('dplayer');
+  }
+
+  /// 递归遍历正文 DOM，按出现顺序收集：段落文字、小标题、图片、视频分段
+  static void _collectBlocks(
+    dynamic node,
+    List<VideoBlock> blocks,
+    List<VideoPart> parts,
+    void Function(VideoPart part, dynamic dp) onPart,
+  ) {
+    final children = node.nodes as List;
+    for (final child in children) {
+      if (child.nodeType != 1) {
+        // 只处理元素节点（直接位于正文容器下的纯文本节点忽略）
+        continue;
+      }
+      if (_isExcludedNode(child)) {
+        continue;
+      }
+      final name = child.localName as String?;
+      if (name == 'div' && _isDPlayer(child)) {
+        final part = _parseDPlayer(child);
+        if (part != null) {
+          onPart(part, child);
+          parts.add(part);
+          blocks.add(VideoBlock.video(parts.length - 1));
+        }
+        continue;
+      }
+      if (name == 'h1' || name == 'h2' || name == 'h3' || name == 'h4') {
+        final text = _cleanText(child.text as String);
+        if (text.isNotEmpty) {
+          blocks.add(VideoBlock.heading(text));
+        }
+        continue;
+      }
+      if (name == 'img') {
+        final url = _resolveBodyImage(child);
+        if (url.isNotEmpty) {
+          blocks.add(VideoBlock.image(url));
+        }
+        continue;
+      }
+      if (name == 'p') {
+        // 段落内按子节点顺序拆分：文字 / 图片 / 视频分段
+        for (final sub in child.nodes as List) {
+          if (sub.nodeType == 3) {
+            _addParagraph(blocks, sub.text as String);
+            continue;
+          }
+          if (sub.nodeType != 1) {
+            continue;
+          }
+          final subName = sub.localName as String?;
+          if (subName == 'div' && _isDPlayer(sub)) {
+            final part = _parseDPlayer(sub);
+            if (part != null) {
+              onPart(part, sub);
+              parts.add(part);
+              blocks.add(VideoBlock.video(parts.length - 1));
+            }
+            continue;
+          }
+          if (subName == 'img') {
+            final url = _resolveBodyImage(sub);
+            if (url.isNotEmpty) {
+              blocks.add(VideoBlock.image(url));
+            }
+            continue;
+          }
+          if (subName == 'br') {
+            continue;
+          }
+          // 段落里的其他内联元素：提取其中的图片，再取纯文字
+          var hasImg = false;
+          for (final img in sub.querySelectorAll('img')) {
+            final url = _resolveBodyImage(img);
+            if (url.isNotEmpty) {
+              blocks.add(VideoBlock.image(url));
+              hasImg = true;
+            }
+          }
+          final inner = _cleanText(sub.text as String);
+          if (inner.isNotEmpty) {
+            _addParagraph(blocks, inner);
+          } else if (hasImg) {
+            // 已收集图片
+          }
+        }
+        continue;
+      }
+      if (name == 'br' || name == 'iframe') {
+        continue;
+      }
+      if (name == 'span') {
+        // span#menu_index_N 之类的锚点标记忽略；普通 span 只取文字，避免丢内容
+        final id = (child.attributes['id'] ?? '').toString();
+        if (id.startsWith('menu_index')) {
+          continue;
+        }
+        final text = _cleanText(child.text as String);
+        if (text.isNotEmpty) {
+          _addParagraph(blocks, text);
+        }
+        continue;
+      }
+      // 其它容器（如包裹正文的 div / article）：递归进去继续收集
+      _collectBlocks(child, blocks, parts, onPart);
+    }
   }
 
   static VideoDetail parseDetail(String htmlText, VideoItem item) {
@@ -589,8 +950,13 @@ class VideoSiteApi {
         .querySelector('meta[itemprop="datePublished"]')
         ?.attributes['content']
         ?.trim();
+    final cover = doc
+            .querySelector('meta[itemprop="image"]')
+            ?.attributes['content']
+            ?.trim() ??
+        '';
 
-    // 简介优先取 JSON-LD 里的正文摘要（不含广告）
+    // 摘要兜底（JSON-LD / meta description）
     var description = '';
     for (final script
         in doc.querySelectorAll('script[type="application/ld+json"]')) {
@@ -615,50 +981,80 @@ class VideoSiteApi {
           '';
     }
 
+    // ---- 1) 完整正文（div.post-content[itemprop="articleBody"]） ----
+    final blocks = <VideoBlock>[];
     final parts = <VideoPart>[];
     String? category;
-    final tags = <String>[];
-    for (final dp in doc.querySelectorAll('div.dplayer')) {
-      final raw = dp.attributes['data-config'];
-      if (raw == null || raw.isEmpty) {
-        continue;
+    var tagsFromVideo = <String>[];
+    void onPart(VideoPart part, dynamic dp) {
+      if (category == null) {
+        final tn = (dp.attributes['data-video_type_name'] ?? '').trim();
+        if (tn.isNotEmpty) {
+          category = tn;
+        }
       }
-      try {
-        final cfg = jsonDecode(raw);
-        if (cfg is! Map) {
+      if (tagsFromVideo.isEmpty) {
+        final tagStr = (dp.attributes['data-video_tag_name'] ?? '').trim();
+        if (tagStr.isNotEmpty) {
+          tagsFromVideo = tagStr
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      }
+    }
+
+    final body = doc.querySelector('[itemprop="articleBody"]') ??
+        doc.querySelector('div.post-content');
+    if (body != null) {
+      _collectBlocks(body, blocks, parts, onPart);
+    }
+    // 兜底：若上面没有解析到任何 dplayer（页面结构变化），直接全页找 dplayer
+    if (parts.isEmpty) {
+      for (final dp in doc.querySelectorAll('div.dplayer')) {
+        final part = _parseDPlayer(dp);
+        if (part != null) {
+          onPart(part, dp);
+          parts.add(part);
+          blocks.add(VideoBlock.video(parts.length - 1));
+        }
+      }
+    }
+    // 正文块为空时用摘要兜底
+    if (blocks.isEmpty && description.isNotEmpty) {
+      blocks.add(VideoBlock.paragraph(description));
+    }
+
+    // ---- 2) 标签（带链接；取 div.tags a） ----
+    final tags = <VideoTag>[];
+    final seen = <String>{};
+    final tagContainer = doc.querySelector('div.tags') ?? doc.querySelector('div.keywords');
+    if (tagContainer != null) {
+      for (final a in tagContainer.querySelectorAll('a')) {
+        final name = a.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (name.isEmpty) {
           continue;
         }
-        final video = cfg['video'];
-        if (video is! Map) {
-          continue;
+        var href = (a.attributes['href'] ?? '').trim();
+        if (href.startsWith('http')) {
+          final uri = Uri.tryParse(href);
+          href = uri?.path ?? '';
         }
-        final url = (video['url'] ?? '').toString().trim();
-        if (url.isEmpty) {
-          continue;
+        if (!href.startsWith('/tag/')) {
+          href = tagPath(name, 1);
         }
-        final type = (video['type'] ?? 'hls').toString();
-        var partTitle = (dp.attributes['data-video_title'] ?? '').trim();
-        if (partTitle.isEmpty) {
-          partTitle = '第${parts.length + 1}段';
+        if (seen.add(name)) {
+          tags.add(VideoTag(name: name, path: href));
         }
-        parts.add(VideoPart(title: partTitle, url: url, type: type));
-        if (category == null) {
-          final tn = (dp.attributes['data-video_type_name'] ?? '').trim();
-          if (tn.isNotEmpty) {
-            category = tn;
-          }
+      }
+    }
+    // 兜底：用视频 data-video_tag_name 补全
+    if (tags.isEmpty) {
+      for (final name in tagsFromVideo) {
+        if (seen.add(name)) {
+          tags.add(VideoTag(name: name, path: tagPath(name, 1)));
         }
-        if (tags.isEmpty) {
-          final tagStr = (dp.attributes['data-video_tag_name'] ?? '').trim();
-          if (tagStr.isNotEmpty) {
-            tags.addAll(tagStr
-                .split(',')
-                .map((e) => e.trim())
-                .where((e) => e.isNotEmpty));
-          }
-        }
-      } catch (_) {
-        // 单个分段解析失败不影响其它分段
       }
     }
 
@@ -667,8 +1063,10 @@ class VideoSiteApi {
       title: title,
       date: (date == null || date.isEmpty) ? null : date,
       description: description,
+      cover: cover,
       category: category,
       tags: tags,
+      blocks: blocks,
       parts: parts,
     );
   }

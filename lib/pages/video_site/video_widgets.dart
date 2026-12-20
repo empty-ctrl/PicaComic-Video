@@ -318,6 +318,170 @@ class _VideoCoverState extends State<VideoCover> {
   }
 }
 
+/// 正文图片：按原始比例撑满宽度显示（同样经 [CoverCache] 解密），点击可全屏查看
+class VideoBodyImage extends StatefulWidget {
+  const VideoBodyImage({super.key, required this.url});
+
+  final String url;
+
+  @override
+  State<VideoBodyImage> createState() => _VideoBodyImageState();
+}
+
+class _VideoBodyImageState extends State<VideoBodyImage> {
+  Uint8List? _bytes;
+  bool _failed = false;
+  int _attempt = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoBodyImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _bytes = null;
+      _failed = false;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final url = widget.url;
+    if (url.isEmpty) {
+      if (mounted) {
+        setState(() => _failed = true);
+      }
+      return;
+    }
+    final cached = CoverCache.get(url);
+    if (cached != null) {
+      if (mounted) {
+        setState(() {
+          _bytes = cached;
+          _failed = false;
+        });
+      }
+      return;
+    }
+    final bytes = await CoverCache.fetch(url);
+    if (!mounted || widget.url != url) {
+      return;
+    }
+    setState(() {
+      _bytes = bytes;
+      _failed = bytes == null;
+    });
+  }
+
+  void _openViewer() {
+    final bytes = _bytes;
+    if (bytes == null) {
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black,
+      builder: (dialogContext) => GestureDetector(
+        onTap: () => Navigator.of(dialogContext).pop(),
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 4,
+                  child: Center(
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: MediaQuery.of(dialogContext).padding.top + 6,
+                right: 6,
+                child: IconButton(
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bytes = _bytes;
+    if (bytes != null) {
+      return GestureDetector(
+        onTap: _openViewer,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.memory(
+            bytes,
+            key: ValueKey('${widget.url}-$_attempt'),
+            width: double.infinity,
+            fit: BoxFit.fitWidth,
+            gaplessPlayback: true,
+            errorBuilder: (context, error, stackTrace) => _placeholder(scheme),
+          ),
+        ),
+      );
+    }
+    return _placeholder(scheme);
+  }
+
+  Widget _placeholder(ColorScheme scheme) {
+    return Container(
+      width: double.infinity,
+      height: _failed ? 120 : 180,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      alignment: Alignment.center,
+      child: _failed
+          ? InkWell(
+              onTap: () {
+                setState(() {
+                  _failed = false;
+                  _bytes = null;
+                  _attempt++;
+                });
+                _load();
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.broken_image_outlined,
+                      size: 30, color: scheme.outline),
+                  const SizedBox(height: 6),
+                  Text(
+                    '图片加载失败，点击重试',
+                    style: TextStyle(fontSize: 12, color: scheme.outline),
+                  ),
+                ],
+              ),
+            )
+          : SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: scheme.outline,
+              ),
+            ),
+    );
+  }
+}
+
 /// 视频卡片：封面 + 标题 + 日期；可选右上角移除按钮（收藏页使用）
 class VideoCard extends StatelessWidget {
   const VideoCard({

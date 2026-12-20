@@ -26,6 +26,7 @@ import '../../pages/ehentai/eh_script_login_page.dart';
 import '../../pages/script_login_page.dart';
 import '../../pages/settings/pikacg_leavemsg_page.dart';
 import '../../pages/settings/user_comments_page.dart';
+import '../../pages/video_site/video_comic_source.dart';
 import 'app_build_in_category.dart' show ehCategory;
 import 'built_in/ehentai.dart';
 import 'built_in/hitomi.dart';
@@ -131,21 +132,25 @@ class ComicSource {
       }
     }
     final path = "${App.dataPath}/comic_source";
-    if (!(await Directory(path).exists())) {
-      Directory(path).create();
-      return;
-    }
-    await for (var entity in Directory(path).list()) {
-      if (entity is File && entity.path.endsWith(".js")) {
-        try {
-          var source = await ComicSourceParser()
-              .parse(await entity.readAsString(), entity.absolute.path);
-          sources.add(source);
-        } catch (e, s) {
-          log("Failed to load comic source ${entity.path}\n$e\n$s",
-              "ComicSource", LogLevel.error);
+    if (await Directory(path).exists()) {
+      await for (var entity in Directory(path).list()) {
+        if (entity is File && entity.path.endsWith(".js")) {
+          try {
+            var source = await ComicSourceParser()
+                .parse(await entity.readAsString(), entity.absolute.path);
+            sources.add(source);
+          } catch (e, s) {
+            log("Failed to load comic source ${entity.path}\n$e\n$s",
+                "ComicSource", LogLevel.error);
+          }
         }
       }
+    } else {
+      Directory(path).create();
+    }
+    // 内嵌的视频站源（51视频）：随应用启动自动注册，用于主页搜索的「目标」选项
+    if (!sources.any((e) => e.key == kVideo51SourceKey)) {
+      sources.add(video51Source);
     }
   }
 
@@ -298,6 +303,9 @@ class ComicSource {
   final FutureOr<void> Function(ComicSource source)? initData;
 
   bool get isBuiltIn => filePath == 'built-in';
+
+  /// 内嵌在应用代码里的源（不是 JS 文件，例如视频站源），无编辑/更新/删除操作
+  bool get isEmbedded => filePath == 'embedded';
 
   final Widget Function(BuildContext, BaseComic, List<ComicTileMenuOption>?)?
       comicTileBuilderOverride;
