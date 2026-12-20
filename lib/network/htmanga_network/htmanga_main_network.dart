@@ -15,6 +15,7 @@ import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import '../../base.dart';
+import 'ht_line.dart';
 
 class HtmangaNetwork {
   ///用于获取绅士漫画的网络请求类
@@ -30,9 +31,19 @@ class HtmangaNetwork {
     SingleInstanceCookieJar.instance?.deleteUri(Uri.parse(baseUrl));
   }
 
+  /// 若当前还是失效的默认域名（www.wnacg.com），先自动从发布页测速选最快线路
+  Future<void> _ensureBaseUrl() async {
+    if (baseUrl == 'https://www.wnacg.com' &&
+        HtLineDiscovery.autoSelectCount < 3) {
+      await HtLineDiscovery.autoSelectFastest(force: true)
+          .timeout(const Duration(seconds: 10), onTimeout: () => null);
+    }
+  }
+
   ///基本的Get请求
   Future<Res<String>> get(String url,
       {bool cache = true, Map<String, String>? headers}) async {
+    await _ensureBaseUrl();
     var dio = logDio(BaseOptions(headers: {
       "user-agent": webUA,
       "referer": "$baseUrl/",
@@ -61,6 +72,7 @@ class HtmangaNetwork {
 
   ///基本的Post请求
   Future<Res<String>> post(String url, String data) async {
+    await _ensureBaseUrl();
     var dio = logDio(BaseOptions(headers: {
       "user-agent": webUA,
       "referer": "$baseUrl/",

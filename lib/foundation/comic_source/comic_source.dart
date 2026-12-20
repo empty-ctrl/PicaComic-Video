@@ -18,6 +18,7 @@ import 'package:pica_comic/utils/extensions.dart';
 import '../../base.dart';
 import '../../foundation/js_engine.dart';
 import '../../network/base_comic.dart';
+import '../../network/htmanga_network/ht_line.dart';
 import '../../network/nhentai_network/nhentai_main_network.dart';
 import '../../network/res.dart';
 import '../../pages/hitomi/hitomi_home_page.dart';
@@ -154,6 +155,10 @@ class ComicSource {
     }
     if (!sources.any((e) => e.key == kVideoHjSourceKey)) {
       sources.add(videoHjSource);
+    }
+    // 绅士漫画：从发布页 wnacglink.com 拉取线路、测速并自动选择当前最快线路
+    if (sources.any((e) => e.key == 'htmanga')) {
+      unawaited(HtLineDiscovery.autoSelectFastest());
     }
   }
 
