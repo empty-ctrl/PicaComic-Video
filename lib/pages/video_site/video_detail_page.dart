@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
+import 'package:pica_comic/pages/video_site/video_author_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
 import 'package:pica_comic/pages/video_site/video_list_page.dart';
 import 'package:pica_comic/pages/video_site/video_player_page.dart';
@@ -38,7 +39,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (!mounted) {
       return;
     }
-    setState(() => _isFav = VideoFavorites.contains(widget.item.path));
+    setState(() => _isFav = VideoFavorites.containsItem(widget.item));
   }
 
   /// 详情加载后用详情页的标题/封面/日期补全列表项（从搜索进入时列表项可能没有标题）
@@ -52,6 +53,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       title: item.title.isNotEmpty ? item.title : detail.title,
       cover: cover,
       date: item.date ?? detail.date,
+      site: item.site,
+      authorName: detail.author?.name ?? item.authorName,
+      authorPath: detail.author?.path ?? item.authorPath,
     );
   }
 
@@ -117,18 +121,33 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   Future<void> _openInBrowser() async {
-    final url = '${VideoSiteState.baseUrl}${widget.item.path}';
+    final url =
+        '${VideoSiteState.baseUrlFor(widget.item.site)}${widget.item.path}';
     await AppUrlLauncher.launchExternalUrl(url);
   }
 
   void _openTag(VideoTag tag) {
+    final site = widget.item.site;
     context.to(
       () => VideoListPage(
         title: '#${tag.name}',
         loader: (page) =>
-            VideoSiteApi.fetchTagListing(tag: tag.name, page: page),
+            VideoSiteApi.fetchTagListing(tag: tag.name, page: page, site: site),
       ),
     );
+  }
+
+  /// 打开UP主主页（查看该UP主发布的历史内容）
+  void _openAuthor(VideoAuthor author) {
+    context.to(() => VideoAuthorPage(author: author));
+  }
+
+  VideoAuthor? _detailAuthor(VideoDetail detail) {
+    final a = detail.author;
+    if (a != null && a.id.isNotEmpty) {
+      return a;
+    }
+    return authorOfItem(detail.item);
   }
 
   /// 播放列表项（正文中的视频分段、底部「播放列表」共用）
@@ -179,6 +198,64 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
   }
 
+  /// UP主信息行：点击进入UP主主页查看其发布的历史内容
+  Widget _buildAuthorRow(BuildContext context, VideoAuthor author) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _openAuthor(author),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              ClipOval(
+                child: SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: VideoCover(
+                    url: author.avatar,
+                    iconSize: 16,
+                    site: kVideoSiteHj,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      author.name.isNotEmpty ? author.name : 'UP主'.tl,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '查看TA发布的历史内容'.tl,
+                      style: TextStyle(fontSize: 11, color: scheme.outline),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                'UP主主页'.tl,
+                style: TextStyle(fontSize: 12, color: scheme.primary),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: scheme.primary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// 正文内容块：段落文字 / 小标题 / 正文图片（解密后显示）/ 嵌入式视频分段
   Widget _buildBlock(
       BuildContext context, VideoDetail detail, VideoBlock block) {
@@ -208,7 +285,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       case VideoBlockType.image:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          child: VideoBodyImage(url: block.url),
+          child: VideoBodyImage(url: block.url, site: detail.item.site),
         );
       case VideoBlockType.video:
         final idx = block.partIndex;
@@ -288,6 +365,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         detail.category!,
       if (detail.displayDate.isNotEmpty) detail.displayDate,
     ];
+    final author = _detailAuthor(detail);
     final coverUrl = _resolvedItem(detail).cover;
     // 正文改为按需构建的 SliverList：长文/大量图片时只构建可见区域，
     // 滚动流畅、进入页面不再一次性解码全部图片（比网页还卡的主因）
@@ -305,7 +383,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                     child: SizedBox(
                       width: 132,
                       height: 84,
-                      child: VideoCover(url: coverUrl, iconSize: 26),
+                      child: VideoCover(
+                        url: coverUrl,
+                        iconSize: 26,
+                        site: detail.item.site,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -332,6 +414,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   ),
                 ],
               ),
+              if (author != null) ...[
+                const SizedBox(height: 12),
+                _buildAuthorRow(context, author),
+              ],
               if (detail.parts.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 // 主播放按钮：直接播放第一段

@@ -32,7 +32,7 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
   }
 
   Future<void> _remove(VideoHistoryEntry entry) async {
-    await VideoHistory.remove(entry.item.path);
+    await VideoHistory.remove(entry.item.path, site: entry.item.site);
     if (!mounted) {
       return;
     }
@@ -173,7 +173,7 @@ class _HistoryTile extends StatelessWidget {
               child: SizedBox(
                 width: 104,
                 height: 64,
-                child: VideoCover(url: entry.item.cover, iconSize: 22),
+                child: VideoCover(url: entry.item.cover, iconSize: 22, site: entry.item.site),
               ),
             ),
             const SizedBox(width: 10),

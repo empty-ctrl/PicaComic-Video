@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/pages/video_site/video_author_page.dart';
 import 'package:pica_comic/pages/video_site/video_detail_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
@@ -10,7 +11,8 @@ import 'package:pica_comic/pages/video_site/video_widgets.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/utils/translations.dart';
 
-/// 「视频」标签页：顶部分类栏 + 视频封面网格（原生 UI，无网页、无广告）
+/// 「视频」标签页：顶部网站大分类（51视频 / 海角网）+ 站点内分类栏 + 视频封面网格
+/// （原生 UI，无网页、无广告）。每次进入页面都会自动发现线路并测速选最快线路。
 class VideoSitePage extends StatefulWidget {
   const VideoSitePage({super.key});
 
@@ -21,18 +23,21 @@ class VideoSitePage extends StatefulWidget {
 class _VideoSitePageState extends State<VideoSitePage>
     with AutomaticKeepAliveClientMixin {
   final ScrollController _scrollController = ScrollController();
-  final List<GlobalKey> _chipKeys =
-      List.generate(kVideoSiteEntries.length + 1, (_) => GlobalKey());
-
-  int _selected = 0;
+  final Map<String, List<GlobalKey>> _chipKeys = {};
+  String _site = kVideoSite51;
   bool _initialized = false;
+  bool _switchingSite = false;
+
+  /// 每个站点各自的瀑布流状态（切换站点时保留已加载的内容）
+  final Map<String, List<VideoItem>> _siteItems = {};
+  final Map<String, int> _sitePage = {};
+  final Map<String, int> _siteTotalPages = {};
+  final Map<String, int> _siteSelected = {};
+  final Map<String, int> _siteSeq = {};
   bool _loading = true;
   bool _loadingMore = false;
   String? _error;
-  List<VideoItem> _items = [];
-  int _page = 1;
-  int _totalPages = 1;
-  int _requestSeq = 0;
+  bool _refreshingLines = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -53,43 +58,87 @@ class _VideoSitePageState extends State<VideoSitePage>
 
   Future<void> _bootstrap() async {
     await VideoSiteState.ensureLoaded();
-    // 每次打开页面都重新从"回家的路"发现当前可用线路
-    await _refreshLines();
+    _site = VideoSiteState.lastSite;
+    for (final s in kVideoSites) {
+      _chipKeys[s] = List.generate(
+          videoSiteEntriesOf(s).length + 1, (_) => GlobalKey());
+      _siteItems[s] = [];
+      _sitePage[s] = 1;
+      _siteTotalPages[s] = 1;
+      _siteSelected[s] = VideoSiteState.entryIndexOf(s);
+      _siteSeq[s] = 0;
+    }
     if (!mounted) {
       return;
     }
-    setState(() {
-      _selected = VideoSiteState.entryIndex;
-      _initialized = true;
-    });
-    await _loadFirstPage();
+    setState(() => _initialized = true);
+    // 每次进入视频页：先发出首屏请求（用已有线路），同时后台重新发现并测速线路，
+    // 发现更快线路后自动切换并刷新当前列表，这样不用等测速把页面卡住
+    _loadFirstPage();
+    _refreshLines(initial: true);
   }
 
-  /// 重新发现最新可用线路；超过 [budget] 未完成则先使用现有候选线路加载。
-  Future<void> _refreshLines(
-      {Duration budget = const Duration(seconds: 8)}) async {
+  /// 重新发现并测速当前站点的线路，选出最快线路并应用；
+  /// 若线路发生变化（或首次进入尚无内容），刷新当前列表。
+  Future<void> _refreshLines({bool initial = false}) async {
+    if (_refreshingLines) {
+      return;
+    }
+    _refreshingLines = true;
+    final site = _site;
+    final oldBase = VideoSiteState.baseUrlFor(site);
     try {
-      final discovered = await VideoSiteLineDiscovery.discover(force: true)
-          .timeout(budget);
-      VideoSiteState.applyDiscoveredLines(discovered);
+      final budget = Duration(seconds: initial ? 12 : 9);
+      if (site == kVideoSiteHj) {
+        final discovered = await HjLineDiscovery.discover(force: true)
+            .timeout(budget);
+        VideoSiteState.applyDiscoveredLines(site, discovered);
+      } else {
+        final discovered = await VideoSiteLineDiscovery.discover(force: true)
+            .timeout(budget);
+        VideoSiteState.applyDiscoveredLines(site, discovered);
+      }
     } catch (_) {
       // 发现失败或超时：使用现有候选线路
+    } finally {
+      _refreshingLines = false;
+    }
+    if (!mounted) {
+      return;
+    }
+    final newBase = VideoSiteState.baseUrlFor(site);
+    final changed = oldBase != newBase;
+    if (site == _site && changed) {
+      // 发现了新的最快线路：用新线路刷新当前列表（失败时自动重试）
+      unawaited(_loadFirstPage(silent: true));
+    } else if (site == _site && _error != null) {
+      // 仍在报错：换完线路后再重试一次
+      unawaited(_loadFirstPage(silent: true));
     }
   }
 
-  Future<void> _loadFirstPage() async {
-    final seq = ++_requestSeq;
-    setState(() {
-      _loading = true;
-      _loadingMore = false;
-      _error = null;
-      _items = [];
-      _page = 1;
-      _totalPages = 1;
-    });
-    final slug = kVideoSiteEntries[_selected].slug;
-    final listing = await VideoSiteApi.fetchListing(slug: slug, page: 1);
-    if (!mounted || seq != _requestSeq) {
+  int get _currentSelected => _siteSelected[_site] ?? 0;
+
+  Future<void> _loadFirstPage({bool silent = false}) async {
+    final site = _site;
+    final seq = (_siteSeq[site] ?? 0) + 1;
+    _siteSeq[site] = seq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
+        _siteItems[site] = [];
+        _sitePage[site] = 1;
+        _siteTotalPages[site] = 1;
+      });
+    }
+    final entries = videoSiteEntriesOf(site);
+    final idx = (_siteSelected[site] ?? 0).clamp(0, entries.length - 1).toInt();
+    final slug = videoEntryKey(site, entries[idx]);
+    final listing =
+        await VideoSiteApi.fetchListing(slug: slug, page: 1, site: site);
+    if (!mounted || seq != _siteSeq[site]) {
       return;
     }
     if (listing == null) {
@@ -101,21 +150,30 @@ class _VideoSitePageState extends State<VideoSitePage>
     }
     setState(() {
       _loading = false;
-      _items = listing.items;
-      _page = listing.page;
-      _totalPages = listing.totalPages;
+      _error = null;
+      _siteItems[site] = listing.items;
+      _sitePage[site] = listing.page;
+      _siteTotalPages[site] = listing.totalPages;
     });
   }
 
   Future<void> _loadMore() async {
-    if (_loading || _loadingMore || _error != null || _page >= _totalPages) {
+    final site = _site;
+    if (_loading ||
+        _loadingMore ||
+        _error != null ||
+        _switchingSite ||
+        (_sitePage[site] ?? 1) >= (_siteTotalPages[site] ?? 1)) {
       return;
     }
-    final seq = _requestSeq;
+    final seq = _siteSeq[site] ?? 0;
     setState(() => _loadingMore = true);
-    final slug = kVideoSiteEntries[_selected].slug;
-    final listing = await VideoSiteApi.fetchListing(slug: slug, page: _page + 1);
-    if (!mounted || seq != _requestSeq) {
+    final entries = videoSiteEntriesOf(site);
+    final idx = (_siteSelected[site] ?? 0).clamp(0, entries.length - 1).toInt();
+    final slug = videoEntryKey(site, entries[idx]);
+    final listing = await VideoSiteApi.fetchListing(
+        slug: slug, page: (_sitePage[site] ?? 1) + 1, site: site);
+    if (!mounted || seq != _siteSeq[site]) {
       return;
     }
     if (listing == null) {
@@ -124,11 +182,12 @@ class _VideoSitePageState extends State<VideoSitePage>
     }
     setState(() {
       _loadingMore = false;
-      _page = listing.page;
-      _totalPages = listing.totalPages;
-      final existing = _items.map((e) => e.path).toSet();
-      _items = [
-        ..._items,
+      _sitePage[site] = listing.page;
+      _siteTotalPages[site] = listing.totalPages;
+      final current = _siteItems[site] ?? const [];
+      final existing = current.map((e) => e.path).toSet();
+      _siteItems[site] = [
+        ...current,
         ...listing.items.where((e) => !existing.contains(e.path)),
       ];
     });
@@ -145,7 +204,7 @@ class _VideoSitePageState extends State<VideoSitePage>
   }
 
   Future<void> _onRefresh() async {
-    await _refreshLines(budget: const Duration(seconds: 6));
+    await _refreshLines();
     if (!mounted) {
       return;
     }
@@ -157,44 +216,70 @@ class _VideoSitePageState extends State<VideoSitePage>
       _loading = true;
       _error = null;
     });
-    await _refreshLines(budget: const Duration(seconds: 8));
+    await _refreshLines();
     if (!mounted) {
       return;
     }
     await _loadFirstPage();
   }
 
-  Future<void> _selectCategory(int index) async {
-    if (index == _selected && _error == null) {
+  Future<void> _selectSite(String site) async {
+    if (site == _site) {
       return;
     }
-    VideoSiteState.entryIndex = index;
-    unawaited(VideoSiteState.save());
-    setState(() => _selected = index);
-    _scrollChipIntoView(index);
+    VideoSiteState.setLastSite(site);
+    setState(() {
+      _site = site;
+      _switchingSite = false;
+      _loadingMore = false;
+      _error = null;
+    });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+    final list = _siteItems[site] ?? const [];
+    if (list.isEmpty) {
+      await _loadFirstPage();
+    } else {
+      setState(() => _loading = false);
+    }
+    // 切换站点时后台重新测速该站点线路
+    unawaited(_refreshLines());
+  }
+
+  Future<void> _selectCategory(int index) async {
+    final site = _site;
+    if (index == (_siteSelected[site] ?? 0) && _error == null) {
+      return;
+    }
+    _siteSelected[site] = index;
+    VideoSiteState.setEntryIndex(site, index);
+    setState(() {});
+    final keys = _chipKeys[site];
+    if (keys != null && index < keys.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final chipContext = keys[index].currentContext;
+        if (chipContext != null) {
+          Scrollable.ensureVisible(
+            chipContext,
+            alignment: 0.5,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    }
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
     await _loadFirstPage();
   }
 
-  void _scrollChipIntoView(int index) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final chipContext = _chipKeys[index].currentContext;
-      if (chipContext != null) {
-        Scrollable.ensureVisible(
-          chipContext,
-          alignment: 0.5,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
   void _openHomeway() {
-    final url =
-        VideoSiteLineDiscovery.lastWorkingHomewayUrl ?? kVideoSiteHomewayUrls.first;
+    final url = _site == kVideoSiteHj
+        ? (HjLineDiscovery.lastWorkingHomewayUrl ?? kVideoHjHomewayUrls.first)
+        : (VideoSiteLineDiscovery.lastWorkingHomewayUrl ??
+            kVideoSiteHomewayUrls.first);
     context.to(() => AppWebview(initialUrl: url));
   }
 
@@ -236,16 +321,87 @@ class _VideoSitePageState extends State<VideoSitePage>
     }
     return Column(
       children: [
+        _buildSiteTabs(context),
         _buildCategoryBar(context),
         Expanded(child: _buildBody(context)),
       ],
     );
   }
 
-  Widget _buildCategoryBar(BuildContext context) {
+  /// 顶层「大分类」：按网站分组（参考漫画板块不同漫画源的分类方式）
+  Widget _buildSiteTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      height: 48,
+      height: 46,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(
+          bottom: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.25),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          for (final site in kVideoSites)
+            Expanded(
+              child: InkWell(
+                onTap: () => _selectSite(site),
+                child: Container(
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: site == _site
+                            ? scheme.primary
+                            : Colors.transparent,
+                        width: 2.5,
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        site == kVideoSiteHj
+                            ? Icons.local_fire_department_outlined
+                            : Icons.smart_display_outlined,
+                        size: 17,
+                        color: site == _site
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        videoSiteName(site).tl,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: site == _site
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: site == _site
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final entries = videoSiteEntriesOf(_site);
+    final selected = _currentSelected;
+    final keys = _chipKeys[_site]!;
+    return Container(
+      height: 46,
       decoration: BoxDecoration(
         color: scheme.surface,
         border: Border(
@@ -260,13 +416,13 @@ class _VideoSitePageState extends State<VideoSitePage>
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(
           children: [
-            for (var i = 0; i < kVideoSiteEntries.length; i++)
+            for (var i = 0; i < entries.length; i++)
               Padding(
-                key: _chipKeys[i],
+                key: keys[i],
                 padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
                 child: ChoiceChip(
-                  label: Text(kVideoSiteEntries[i].name.tl),
-                  selected: i == _selected,
+                  label: Text(entries[i].name.tl),
+                  selected: i == selected,
                   onSelected: (_) => _selectCategory(i),
                   showCheckmark: false,
                   visualDensity: VisualDensity.compact,
@@ -276,12 +432,36 @@ class _VideoSitePageState extends State<VideoSitePage>
                   labelStyle: TextStyle(
                     fontSize: 13,
                     fontWeight:
-                        i == _selected ? FontWeight.w600 : FontWeight.normal,
+                        i == selected ? FontWeight.w600 : FontWeight.normal,
                   ),
                 ),
               ),
+            if (_site == kVideoSiteHj)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
+                child: ChoiceChip(
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.people_alt_outlined, size: 15),
+                      const SizedBox(width: 3),
+                      Text('热门UP主'.tl),
+                    ],
+                  ),
+                  selected: false,
+                  onSelected: (_) =>
+                      context.to(() => const VideoAuthorListPage()),
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  labelStyle: const TextStyle(fontSize: 13),
+                ),
+              ),
             Padding(
-              key: _chipKeys[kVideoSiteEntries.length],
+              key: keys[entries.length],
               padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
               child: ChoiceChip(
                 label: Row(
@@ -310,19 +490,20 @@ class _VideoSitePageState extends State<VideoSitePage>
 
   Widget _buildBody(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final items = _siteItems[_site] ?? const <VideoItem>[];
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error != null && _items.isEmpty) {
+    if (_error != null && items.isEmpty) {
       return _buildErrorView(context);
     }
-    if (_items.isEmpty) {
+    if (items.isEmpty) {
       return RefreshIndicator(
         onRefresh: _onRefresh,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
-            SizedBox(height: 140),
+            const SizedBox(height: 140),
             Center(
               child: Text(
                 '暂无内容，下拉刷新试试'.tl,
@@ -349,9 +530,9 @@ class _VideoSitePageState extends State<VideoSitePage>
               crossAxisSpacing: 10,
               childAspectRatio: 0.9,
             ),
-            itemCount: _items.length + (_loadingMore ? columns : 0),
+            itemCount: items.length + (_loadingMore ? columns : 0),
             itemBuilder: (context, index) {
-              if (index >= _items.length) {
+              if (index >= items.length) {
                 return const Center(
                   child: SizedBox(
                     width: 22,
@@ -360,7 +541,7 @@ class _VideoSitePageState extends State<VideoSitePage>
                   ),
                 );
               }
-              final item = _items[index];
+              final item = items[index];
               return VideoCard(
                 item: item,
                 onTap: () => _openDetail(item),
@@ -376,8 +557,8 @@ class _VideoSitePageState extends State<VideoSitePage>
   Widget _buildErrorView(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final host = Uri.tryParse(VideoSiteState.baseUrl)?.host ??
-        VideoSiteState.baseUrl;
+    final base = VideoSiteState.baseUrlFor(_site);
+    final host = Uri.tryParse(base)?.host ?? base;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),

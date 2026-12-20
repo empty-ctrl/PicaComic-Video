@@ -19,7 +19,11 @@ class VideoFavorites {
 
   static int get length => _items.length;
 
-  static bool contains(String path) => _items.any((e) => e.path == path);
+  static bool contains(String path, {String site = kVideoSite51}) =>
+      _items.any((e) => e.path == path && e.site == site);
+
+  static bool containsItem(VideoItem item) =>
+      _items.any((e) => e.key == item.key);
 
   static Future<void> ensureLoaded() async {
     if (_loaded) {
@@ -40,11 +44,15 @@ class VideoFavorites {
               if (path.isEmpty) {
                 continue;
               }
+              final site = (e['site'] ?? '').toString();
               _items.add(VideoItem(
                 path: path,
                 title: title,
                 cover: (e['cover'] ?? '').toString(),
                 date: e['date']?.toString(),
+                site: kVideoSites.contains(site) ? site : kVideoSite51,
+                authorName: e['authorName']?.toString(),
+                authorPath: e['authorPath']?.toString(),
               ));
             }
           }
@@ -65,6 +73,9 @@ class VideoFavorites {
                 'title': e.title,
                 'cover': e.cover,
                 'date': e.date,
+                'site': e.site,
+                if (e.authorName != null) 'authorName': e.authorName,
+                if (e.authorPath != null) 'authorPath': e.authorPath,
               })
           .toList();
       await prefs.setString(_prefKey, jsonEncode(data));
@@ -76,7 +87,7 @@ class VideoFavorites {
   /// 切换收藏状态，返回切换后是否已收藏
   static Future<bool> toggle(VideoItem item) async {
     await ensureLoaded();
-    final idx = _items.indexWhere((e) => e.path == item.path);
+    final idx = _items.indexWhere((e) => e.key == item.key);
     final bool fav;
     if (idx >= 0) {
       _items.removeAt(idx);
@@ -89,6 +100,9 @@ class VideoFavorites {
           title: item.title,
           cover: item.cover,
           date: item.date,
+          site: item.site,
+          authorName: item.authorName,
+          authorPath: item.authorPath,
         ),
       );
       fav = true;
@@ -98,10 +112,20 @@ class VideoFavorites {
     return fav;
   }
 
-  static Future<void> remove(String path) async {
+  static Future<void> remove(String path, {String site = kVideoSite51}) async {
     await ensureLoaded();
     final before = _items.length;
-    _items.removeWhere((e) => e.path == path);
+    _items.removeWhere((e) => e.path == path && e.site == site);
+    if (_items.length != before) {
+      revision.value++;
+      await _persist();
+    }
+  }
+
+  static Future<void> removeItem(VideoItem item) async {
+    await ensureLoaded();
+    final before = _items.length;
+    _items.removeWhere((e) => e.key == item.key);
     if (_items.length != before) {
       revision.value++;
       await _persist();

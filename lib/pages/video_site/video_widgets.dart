@@ -86,7 +86,7 @@ class CoverCache {
     }
   }
 
-  static Future<Uint8List?> fetch(String url) {
+  static Future<Uint8List?> fetch(String url, {String site = kVideoSite51}) {
     final cached = _memory[url];
     if (cached != null) {
       return Future.value(cached);
@@ -95,15 +95,15 @@ class CoverCache {
     if (running != null) {
       return running;
     }
-    final future = _fetchLimited(url);
+    final future = _fetchLimited(url, site);
     _inflight[url] = future;
     return future;
   }
 
-  static Future<Uint8List?> _fetchLimited(String url) async {
+  static Future<Uint8List?> _fetchLimited(String url, String site) async {
     await _acquire();
     try {
-      return await _doFetch(url);
+      return await _doFetch(url, site);
     } finally {
       _release();
       _inflight.remove(url);
@@ -264,8 +264,8 @@ class CoverCache {
     }
   }
 
-  static Future<Uint8List?> _doFetch(String url) async {
-    final base = VideoSiteState.baseUrl;
+  static Future<Uint8List?> _doFetch(String url, String site) async {
+    final base = VideoSiteState.baseUrlFor(site);
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 8),
       receiveTimeout: const Duration(seconds: 20),
@@ -308,11 +308,19 @@ class CoverCache {
 
 /// 视频封面（带占位与失败占位，使用 [CoverCache] 加载）
 class VideoCover extends StatefulWidget {
-  const VideoCover({super.key, required this.url, this.iconSize = 30});
+  const VideoCover({
+    super.key,
+    required this.url,
+    this.iconSize = 30,
+    this.site = kVideoSite51,
+  });
 
   final String url;
 
   final double iconSize;
+
+  /// 所属站点（决定图片请求的 Referer 与密钥刷新地址）
+  final String site;
 
   @override
   State<VideoCover> createState() => _VideoCoverState();
@@ -331,7 +339,7 @@ class _VideoCoverState extends State<VideoCover> {
   @override
   void didUpdateWidget(covariant VideoCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    if (oldWidget.url != widget.url || oldWidget.site != widget.site) {
       _bytes = null;
       _failed = false;
       _load();
@@ -356,7 +364,7 @@ class _VideoCoverState extends State<VideoCover> {
       }
       return;
     }
-    final bytes = await CoverCache.fetch(url);
+    final bytes = await CoverCache.fetch(url, site: widget.site);
     if (!mounted || widget.url != url) {
       return;
     }
@@ -406,9 +414,16 @@ class _VideoCoverState extends State<VideoCover> {
 
 /// 正文图片：按原始比例撑满宽度显示（同样经 [CoverCache] 解密），点击可全屏查看
 class VideoBodyImage extends StatefulWidget {
-  const VideoBodyImage({super.key, required this.url});
+  const VideoBodyImage({
+    super.key,
+    required this.url,
+    this.site = kVideoSite51,
+  });
 
   final String url;
+
+  /// 所属站点（决定图片请求的 Referer 与密钥刷新地址）
+  final String site;
 
   @override
   State<VideoBodyImage> createState() => _VideoBodyImageState();
@@ -428,7 +443,7 @@ class _VideoBodyImageState extends State<VideoBodyImage> {
   @override
   void didUpdateWidget(covariant VideoBodyImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    if (oldWidget.url != widget.url || oldWidget.site != widget.site) {
       _bytes = null;
       _failed = false;
       _load();
@@ -453,7 +468,7 @@ class _VideoBodyImageState extends State<VideoBodyImage> {
       }
       return;
     }
-    final bytes = await CoverCache.fetch(url);
+    final bytes = await CoverCache.fetch(url, site: widget.site);
     if (!mounted || widget.url != url) {
       return;
     }
@@ -609,7 +624,7 @@ class VideoCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  VideoCover(url: item.cover),
+                  VideoCover(url: item.cover, site: item.site),
                   if (onRemove != null)
                     Positioned(
                       top: 4,

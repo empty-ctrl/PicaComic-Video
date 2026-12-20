@@ -1,5 +1,6 @@
-/// 把「51视频」接入主页搜索的「目标」选项：
-/// - 直接搜索（或聚合搜索里点开 51视频 的搜索卡片）→ 原生 [VideoListPage] 网格结果页；
+/// 把视频站接入主页搜索的「目标」选项：
+/// - 51视频（key: video51）、海角网（key: videohj）
+/// - 直接搜索（或聚合搜索里点开对应站点的搜索卡片）→ 原生 [VideoListPage] 网格结果页；
 /// - 聚合搜索（分开展示 / 合并展示）→ 通过 loadPage 返回 CustomComic，点击进入视频详情页。
 library;
 
@@ -16,21 +17,35 @@ import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:pica_comic/pages/video_site/video_widgets.dart';
 import 'package:pica_comic/utils/translations.dart';
 
-const String kVideo51SourceKey = 'video51';
+const String kVideo51SourceKey = kVideoSite51;
 const String kVideo51SourceName = '51视频';
+const String kVideoHjSourceKey = kVideoSiteHj;
+const String kVideoHjSourceName = '海角网';
+
+String _siteLabel(String site) =>
+    site == kVideoHjSourceKey ? kVideoHjSourceName : kVideo51SourceName;
 
 /// 搜索结果页：复用通用视频列表页（原生网格 + 触底加载）
 class VideoSearchPage extends StatelessWidget {
-  const VideoSearchPage({super.key, required this.keyword});
+  const VideoSearchPage({
+    super.key,
+    required this.keyword,
+    this.site = kVideoSite51,
+  });
 
   final String keyword;
 
+  final String site;
+
   @override
   Widget build(BuildContext context) {
-    final sanitized = VideoSiteApi.sanitizeSearchKeyword(keyword);
+    final sanitized = VideoSiteApi.normalizeSearchKeyword(keyword, site: site);
     if (sanitized.isEmpty) {
       return Scaffold(
-        appBar: Appbar(title: Text('搜索：@k'.tlParams({'k': keyword}))),
+        appBar: Appbar(
+          title: Text(
+              '${_siteLabel(site)} · 搜索：@k'.tlParams({'k': keyword})),
+        ),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -46,23 +61,33 @@ class VideoSearchPage extends StatelessWidget {
       );
     }
     return VideoListPage(
-      title: '搜索：@k'.tlParams({'k': sanitized}),
-      loader: (page) =>
-          VideoSiteApi.fetchSearchListing(keyword: keyword, page: page),
+      title: '${_siteLabel(site)} · 搜索：@k'.tlParams({'k': sanitized}),
+      loader: (page) => VideoSiteApi.fetchSearchListing(
+          keyword: keyword, page: page, site: site),
     );
   }
 }
 
 /// 聚合搜索里使用的卡片（适配分开展示的 140x200 卡片与合并展示的网格）
 class VideoSearchTile extends StatelessWidget {
-  const VideoSearchTile({super.key, required this.comic});
+  const VideoSearchTile({
+    super.key,
+    required this.comic,
+    this.site = kVideoSite51,
+  });
 
   final BaseComic comic;
+
+  /// 所属站点（决定 sourceKey 与详情页站点）
+  final String site;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final path = comic.id;
+    final sourceKey = site == kVideoHjSourceKey
+        ? kVideoHjSourceKey
+        : kVideo51SourceKey;
     return InkWell(
       borderRadius: BorderRadius.circular(10),
       onTap: () {
@@ -70,13 +95,13 @@ class VideoSearchTile extends StatelessWidget {
         final navContext = App.mainNavigatorKey?.currentContext;
         if (navContext != null) {
           navContext.to(() => ComicPage(
-                sourceKey: kVideo51SourceKey,
+                sourceKey: sourceKey,
                 id: path,
                 cover: comic.cover,
               ));
         } else {
           context.to(() => ComicPage(
-                sourceKey: kVideo51SourceKey,
+                sourceKey: sourceKey,
                 id: path,
                 cover: comic.cover,
               ));
@@ -95,7 +120,7 @@ class VideoSearchTile extends StatelessWidget {
                   child: SizedBox(
                     width: double.infinity,
                     height: double.infinity,
-                    child: VideoCover(url: comic.cover, iconSize: 24),
+                    child: VideoCover(url: comic.cover, iconSize: 24, site: site),
                   ),
                 ),
               ),
@@ -129,20 +154,23 @@ class VideoSearchTile extends StatelessWidget {
   }
 }
 
-Future<Res<List<BaseComic>>> _video51Search(
+Future<Res<List<BaseComic>>> _videoSearch(
   String keyword,
   int page,
   List<String> options,
+  String site,
 ) async {
-  final sanitized = VideoSiteApi.sanitizeSearchKeyword(keyword);
+  final sanitized = VideoSiteApi.normalizeSearchKeyword(keyword, site: site);
   if (sanitized.isEmpty) {
     return const Res<List<BaseComic>>(<BaseComic>[], subData: 1);
   }
-  final listing =
-      await VideoSiteApi.fetchSearchListing(keyword: keyword, page: page);
+  final listing = await VideoSiteApi.fetchSearchListing(
+      keyword: keyword, page: page, site: site);
   if (listing == null) {
     return Res<List<BaseComic>>.error('加载失败，请检查网络后重试'.tl);
   }
+  final sourceKey =
+      site == kVideoHjSourceKey ? kVideoHjSourceKey : kVideo51SourceKey;
   final comics = <BaseComic>[
     for (final item in listing.items)
       CustomComic(
@@ -152,28 +180,43 @@ Future<Res<List<BaseComic>>> _video51Search(
         item.path,
         const [],
         '',
-        kVideo51SourceKey,
+        sourceKey,
       ),
   ];
   return Res<List<BaseComic>>(comics, subData: listing.totalPages);
 }
 
-/// 内置的视频源（不读取漫画源文件，随应用启动自动注册）
-final ComicSource video51Source = ComicSource.named(
-  name: kVideo51SourceName,
-  key: kVideo51SourceKey,
-  filePath: 'embedded',
-  explorePages: const [],
-  enableTagsTranslate: false,
-  veneraSettings: const {},
-  searchPageData: SearchPageData.named(
-    loadPage: _video51Search,
-    overrideSearchResultBuilder: (keyword, options) =>
-        VideoSearchPage(keyword: keyword),
-  ),
-  comicPageBuilder: (context, id, cover) => VideoDetailPage(
-    item: VideoItem(path: id, title: '', cover: cover ?? ''),
-  ),
-  comicTileBuilderOverride: (context, comic, options) =>
-      VideoSearchTile(comic: comic),
-);
+/// 构造一个内嵌视频站搜索源（不读取漫画源文件，随应用启动自动注册）
+ComicSource _buildVideoSource(String site) {
+  final key = site == kVideoHjSourceKey ? kVideoHjSourceKey : kVideo51SourceKey;
+  return ComicSource.named(
+    name: _siteLabel(site),
+    key: key,
+    filePath: 'embedded',
+    explorePages: const [],
+    enableTagsTranslate: false,
+    veneraSettings: const {},
+    searchPageData: SearchPageData.named(
+      loadPage: (keyword, page, options) =>
+          _videoSearch(keyword, page, options, site),
+      overrideSearchResultBuilder: (keyword, options) =>
+          VideoSearchPage(keyword: keyword, site: site),
+    ),
+    comicPageBuilder: (context, id, cover) => VideoDetailPage(
+      item: VideoItem(
+        path: id,
+        title: '',
+        cover: cover ?? '',
+        site: site,
+      ),
+    ),
+    comicTileBuilderOverride: (context, comic, options) =>
+        VideoSearchTile(comic: comic, site: site),
+  );
+}
+
+/// 内置的视频源：51视频
+final ComicSource video51Source = _buildVideoSource(kVideoSite51);
+
+/// 内置的视频源：海角网
+final ComicSource videoHjSource = _buildVideoSource(kVideoSiteHj);

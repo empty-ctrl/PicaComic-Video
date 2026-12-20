@@ -148,9 +148,12 @@ class ComicSource {
     } else {
       Directory(path).create();
     }
-    // 内嵌的视频站源（51视频）：随应用启动自动注册，用于主页搜索的「目标」选项
+    // 内嵌的视频站源（51视频、海角网）：随应用启动自动注册，用于主页搜索的「目标」选项
     if (!sources.any((e) => e.key == kVideo51SourceKey)) {
       sources.add(video51Source);
+    }
+    if (!sources.any((e) => e.key == kVideoHjSourceKey)) {
+      sources.add(videoHjSource);
     }
   }
 

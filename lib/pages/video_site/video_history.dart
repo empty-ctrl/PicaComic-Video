@@ -66,6 +66,9 @@ class VideoHistory {
                   title: title,
                   cover: (e['cover'] ?? '').toString(),
                   date: e['date']?.toString(),
+                  site: kVideoSites.contains((e['site'] ?? '').toString())
+                      ? (e['site'] ?? '').toString()
+                      : kVideoSite51,
                 ),
                 partIndex: int.tryParse((e['partIndex'] ?? '0').toString()) ?? 0,
                 partTitle: (e['partTitle'] ?? '').toString(),
@@ -90,6 +93,7 @@ class VideoHistory {
                 'title': e.item.title,
                 'cover': e.item.cover,
                 'date': e.item.date,
+                'site': e.item.site,
                 'partIndex': e.partIndex,
                 'partTitle': e.partTitle,
                 'time': e.time.millisecondsSinceEpoch.toString(),
@@ -108,7 +112,7 @@ class VideoHistory {
     String partTitle = '',
   }) async {
     await ensureLoaded();
-    _items.removeWhere((e) => e.item.path == item.path);
+    _items.removeWhere((e) => e.item.key == item.key);
     _items.insert(
       0,
       VideoHistoryEntry(
@@ -117,6 +121,9 @@ class VideoHistory {
           title: item.title,
           cover: item.cover,
           date: item.date,
+          site: item.site,
+          authorName: item.authorName,
+          authorPath: item.authorPath,
         ),
         partIndex: partIndex,
         partTitle: partTitle,
@@ -130,10 +137,10 @@ class VideoHistory {
     await _persist();
   }
 
-  static Future<void> remove(String path) async {
+  static Future<void> remove(String path, {String site = kVideoSite51}) async {
     await ensureLoaded();
     final before = _items.length;
-    _items.removeWhere((e) => e.item.path == path);
+    _items.removeWhere((e) => e.item.path == path && e.item.site == site);
     if (_items.length != before) {
       revision.value++;
       await _persist();

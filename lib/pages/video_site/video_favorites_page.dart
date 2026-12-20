@@ -33,7 +33,7 @@ class _VideoFavoritesPageState extends State<VideoFavoritesPage> {
   }
 
   Future<void> _remove(VideoItem item) async {
-    await VideoFavorites.remove(item.path);
+    await VideoFavorites.removeItem(item);
     if (!mounted) {
       return;
     }
