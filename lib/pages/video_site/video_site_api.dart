@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -695,7 +696,12 @@ class VideoSiteApi {
     if (html == null) {
       return null;
     }
-    return parseDetail(html, item);
+    try {
+      return await parseDetailInBackground(html, item);
+    } catch (_) {
+      // isolate 不可用时降级到当前 isolate 解析
+      return parseDetail(html, item);
+    }
   }
 
   /// 规范化正文图片地址：优先取真实地址属性（data-xkrkllgl / z-image-loader-url），
@@ -755,7 +761,7 @@ class VideoSiteApi {
         return null;
       }
       final type = (video['type'] ?? 'hls').toString();
-      var partTitle = (dp.attributes['data-video_title'] ?? '').trim();
+      var partTitle = (dp.attributes['data-video_title'] ?? '').toString().trim();
       if (partTitle.isEmpty) {
         partTitle = '视频';
       }
@@ -988,18 +994,18 @@ class VideoSiteApi {
     var tagsFromVideo = <String>[];
     void onPart(VideoPart part, dynamic dp) {
       if (category == null) {
-        final tn = (dp.attributes['data-video_type_name'] ?? '').trim();
+        final tn = (dp.attributes['data-video_type_name'] ?? '').toString().trim();
         if (tn.isNotEmpty) {
           category = tn;
         }
       }
       if (tagsFromVideo.isEmpty) {
-        final tagStr = (dp.attributes['data-video_tag_name'] ?? '').trim();
+        final tagStr = (dp.attributes['data-video_tag_name'] ?? '').toString().trim();
         if (tagStr.isNotEmpty) {
           tagsFromVideo = tagStr
               .split(',')
-              .map((e) => e.trim())
-              .where((e) => e.isNotEmpty)
+              .map((String e) => e.trim())
+              .where((String e) => e.isNotEmpty)
               .toList();
         }
       }
@@ -1073,4 +1079,11 @@ class VideoSiteApi {
 
   /// 视频 id（来自 /archives/<id>/）
   static String? idOfPath(String path) => _idRe.firstMatch(path)?.group(1);
+}
+
+/// 在后台 isolate 解析详情页 HTML：站点详情页含大量内联脚本/样式，单页 150KB+，
+/// 在主 isolate 里用 html 包解析会阻塞 UI 线程 ~100ms+（造成打开详情页明显卡顿）。
+Future<VideoDetail> parseDetailInBackground(
+    String htmlText, VideoItem item) {
+  return Isolate.run(() => VideoSiteApi.parseDetail(htmlText, item));
 }

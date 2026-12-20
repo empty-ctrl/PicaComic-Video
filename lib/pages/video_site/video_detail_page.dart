@@ -74,7 +74,12 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _loading = true;
       _error = null;
     });
-    final detail = await VideoSiteApi.fetchDetail(widget.item);
+    VideoDetail? detail;
+    try {
+      detail = await VideoSiteApi.fetchDetail(widget.item);
+    } catch (_) {
+      detail = null;
+    }
     if (!mounted) {
       return;
     }
@@ -284,157 +289,174 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       if (detail.displayDate.isNotEmpty) detail.displayDate,
     ];
     final coverUrl = _resolvedItem(detail).cover;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: SizedBox(
-                width: 132,
-                height: 84,
-                child: VideoCover(url: coverUrl, iconSize: 26),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
+    // 正文改为按需构建的 SliverList：长文/大量图片时只构建可见区域，
+    // 滚动流畅、进入页面不再一次性解码全部图片（比网页还卡的主因）
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+          sliver: SliverList(
+            delegate: SliverChildListDelegate([
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    detail.title,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600, height: 1.3),
-                  ),
-                  const SizedBox(height: 6),
-                  if (metaParts.isNotEmpty)
-                    Text(
-                      metaParts.join(' · '),
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 132,
+                      height: 84,
+                      child: VideoCover(url: coverUrl, iconSize: 26),
                     ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          detail.title,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600, height: 1.3),
+                        ),
+                        const SizedBox(height: 6),
+                        if (metaParts.isNotEmpty)
+                          Text(
+                            metaParts.join(' · '),
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
-            ),
-          ],
-        ),
-        if (detail.parts.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          // 主播放按钮：直接播放第一段
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: () => _play(0),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: Text(
-                detail.parts.length == 1 ? '立即播放'.tl : '从第 1 段开始播放'.tl,
-              ),
-            ),
-          ),
-        ],
-        if (detail.tags.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final tag in detail.tags)
-                ActionChip(
-                  label: Text(
-                    '#${tag.name}',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: scheme.onSecondaryContainer,
+              if (detail.parts.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                // 主播放按钮：直接播放第一段
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => _play(0),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(
+                      detail.parts.length == 1 ? '立即播放'.tl : '从第 1 段开始播放'.tl,
                     ),
                   ),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  backgroundColor: scheme.surfaceContainerHighest,
-                  side: BorderSide.none,
-                  tooltip: '查看同类标签'.tl,
-                  onPressed: () => _openTag(tag),
-                ),
-            ],
-          ),
-        ],
-        const SizedBox(height: 16),
-        Text(
-          '简介'.tl,
-          style: theme.textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 6),
-        if (detail.blocks.isNotEmpty)
-          // 完整正文：段落文字 + 小标题 + 正文图片 + 嵌入的视频分段（按页面原顺序全量显示）
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final block in detail.blocks)
-                _buildBlock(context, detail, block),
-            ],
-          )
-        else if (detail.description.isNotEmpty)
-          Text(
-            detail.description,
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(height: 1.55, color: scheme.onSurfaceVariant),
-          )
-        else
-          Text(
-            '暂无简介'.tl,
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Text(
-              '播放列表'.tl,
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-            const Spacer(),
-            Text(
-              '共 ${detail.parts.length} 段',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (detail.parts.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              children: [
-                Icon(Icons.videocam_off_outlined, color: scheme.outline),
-                const SizedBox(height: 8),
-                Text(
-                  '未找到可播放的视频源'.tl,
-                  style: TextStyle(color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: _openInBrowser,
-                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                  label: Text('在浏览器中打开'.tl),
                 ),
               ],
+              if (detail.tags.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in detail.tags)
+                      ActionChip(
+                        label: Text(
+                          '#${tag.name}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
+                        labelPadding:
+                            const EdgeInsets.symmetric(horizontal: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        backgroundColor: scheme.surfaceContainerHighest,
+                        side: BorderSide.none,
+                        tooltip: '查看同类标签'.tl,
+                        onPressed: () => _openTag(tag),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 16),
+              Text(
+                '简介'.tl,
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              if (detail.blocks.isEmpty && detail.description.isEmpty)
+                Text(
+                  '暂无简介'.tl,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              if (detail.blocks.isEmpty && detail.description.isNotEmpty)
+                Text(
+                  detail.description,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                      height: 1.55, color: scheme.onSurfaceVariant),
+                ),
+            ]),
+          ),
+        ),
+        // 完整正文：按需构建（懒加载），只渲染可见区域的文字块/图片/视频分段
+        if (detail.blocks.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            sliver: SliverList.builder(
+              itemCount: detail.blocks.length,
+              itemBuilder: (context, index) =>
+                  _buildBlock(context, detail, detail.blocks[index]),
             ),
-          )
-        else
-          for (var i = 0; i < detail.parts.length; i++)
-            _buildPartTile(context, detail, i),
+          ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(14, 18, 14, 28),
+          sliver: SliverList(
+            delegate: SliverChildListDelegate([
+              Row(
+                children: [
+                  Text(
+                    '播放列表'.tl,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '共 ${detail.parts.length} 段',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (detail.parts.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    children: [
+                      Icon(Icons.videocam_off_outlined, color: scheme.outline),
+                      const SizedBox(height: 8),
+                      Text(
+                        '未找到可播放的视频源'.tl,
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _openInBrowser,
+                        icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                        label: Text('在浏览器中打开'.tl),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                for (var i = 0; i < detail.parts.length; i++)
+                  _buildPartTile(context, detail, i),
+            ]),
+          ),
+        ),
       ],
     );
   }

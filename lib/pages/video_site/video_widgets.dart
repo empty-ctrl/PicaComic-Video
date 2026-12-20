@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -18,6 +19,9 @@ import 'package:pointycastle/block/modes/cbc.dart';
 class CoverCache {
   static const int _maxEntries = 150;
 
+  /// 内存缓存总字节上限：详情页正文图片体积较大，只按条数限制会把内存撑爆导致卡顿
+  static const int _maxBytes = 48 * 1024 * 1024;
+
   /// 默认密钥与 IV（来自 zzz.js：key = 102_53_... 解码，iv = 57_55_... 解码）
   static const String _defaultKey = 'f5d965df75336270';
   static const String _defaultIv = '97b60394abc2fbe1';
@@ -31,8 +35,56 @@ class CoverCache {
 
   static final Map<String, Uint8List> _memory = <String, Uint8List>{};
   static final Map<String, Future<Uint8List?>> _inflight = {};
+  static int _memoryBytes = 0;
+
+  /// 同时下载的图片数量上限：详情页图片多，避免一次性并发几十个请求把网络和 UI 线程拖垮
+  static const int _maxConcurrent = 4;
+  static int _active = 0;
+  static final List<Completer<void>> _queue = <Completer<void>>[];
 
   static Uint8List? get(String url) => _memory[url];
+
+  static Future<void> _acquire() async {
+    if (_active < _maxConcurrent) {
+      _active++;
+      return;
+    }
+    final c = Completer<void>();
+    _queue.add(c);
+    await c.future;
+  }
+
+  static void _release() {
+    if (_queue.isNotEmpty) {
+      // 名额直接转交给队列中下一个等待者
+      _queue.removeAt(0).complete();
+    } else {
+      _active--;
+      if (_active < 0) {
+        _active = 0;
+      }
+    }
+  }
+
+  static void _putMemory(String url, Uint8List data) {
+    final old = _memory.remove(url);
+    if (old != null) {
+      _memoryBytes -= old.length;
+    }
+    _memory[url] = data;
+    _memoryBytes += data.length;
+    while (_memory.isNotEmpty &&
+        (_memoryBytes > _maxBytes || _memory.length > _maxEntries)) {
+      final key = _memory.keys.first;
+      final removed = _memory.remove(key);
+      if (removed != null) {
+        _memoryBytes -= removed.length;
+      }
+    }
+    if (_memoryBytes < 0) {
+      _memoryBytes = 0;
+    }
+  }
 
   static Future<Uint8List?> fetch(String url) {
     final cached = _memory[url];
@@ -43,9 +95,35 @@ class CoverCache {
     if (running != null) {
       return running;
     }
-    final future = _doFetch(url).whenComplete(() => _inflight.remove(url));
+    final future = _fetchLimited(url);
     _inflight[url] = future;
     return future;
+  }
+
+  static Future<Uint8List?> _fetchLimited(String url) async {
+    await _acquire();
+    try {
+      return await _doFetch(url);
+    } finally {
+      _release();
+      _inflight.remove(url);
+    }
+  }
+
+  /// 大图（>96KB）的 AES 解密放到后台 isolate，避免纯 Dart 逐块解密阻塞 UI 线程
+  static Future<Uint8List?> _decodeMaybeBackground(Uint8List raw) async {
+    if (raw.length < 96 * 1024) {
+      return _decode(raw);
+    }
+    try {
+      final dec = await Isolate.run(() => _decode(raw));
+      if (dec != null) {
+        return dec;
+      }
+    } catch (_) {
+      // 忽略，回退到当前 isolate 解密
+    }
+    return _decode(raw);
   }
 
   static bool _isImage(Uint8List d) {
@@ -209,17 +287,14 @@ class CoverCache {
         final data = res.data;
         if (res.statusCode == 200 && data != null && data.isNotEmpty) {
           final raw = Uint8List.fromList(data);
-          var decoded = _decode(raw);
+          var decoded = await _decodeMaybeBackground(raw);
           if (decoded == null) {
             // 可能是站点更换了密钥，重新从 zzz.js 提取后重试
             await _refreshKey(dio, base);
             decoded = _decode(raw);
           }
           if (decoded != null) {
-            _memory[url] = decoded;
-            while (_memory.length > _maxEntries) {
-              _memory.remove(_memory.keys.first);
-            }
+            _putMemory(url, decoded);
             return decoded;
           }
         }
@@ -307,13 +382,24 @@ class _VideoCoverState extends State<VideoCover> {
     if (bytes == null) {
       return placeholder;
     }
-    return Image.memory(
-      bytes,
-      fit: BoxFit.cover,
-      width: double.infinity,
-      height: double.infinity,
-      gaplessPlayback: true,
-      errorBuilder: (context, error, stackTrace) => placeholder,
+    // 按实际显示宽度降采样解码，避免大图按原始分辨率解码占用大量内存
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final rawW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth * dpr
+            : 400.0;
+        final cacheWidth = rawW.round().clamp(96, 1200).toInt();
+        return Image.memory(
+          bytes,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          cacheWidth: cacheWidth,
+          gaplessPlayback: true,
+          errorBuilder: (context, error, stackTrace) => placeholder,
+        );
+      },
     );
   }
 }
@@ -420,6 +506,10 @@ class _VideoBodyImageState extends State<VideoBodyImage> {
     final scheme = Theme.of(context).colorScheme;
     final bytes = _bytes;
     if (bytes != null) {
+      // 按屏幕宽度降采样解码：正文图片多为长图/大图，原图解码会占几十 MB 内存导致卡顿
+      final dpr = MediaQuery.of(context).devicePixelRatio;
+      final screenW = MediaQuery.of(context).size.width;
+      final cacheWidth = (screenW * dpr).round().clamp(240, 1600).toInt();
       return GestureDetector(
         onTap: _openViewer,
         child: ClipRRect(
@@ -429,6 +519,7 @@ class _VideoBodyImageState extends State<VideoBodyImage> {
             key: ValueKey('${widget.url}-$_attempt'),
             width: double.infinity,
             fit: BoxFit.fitWidth,
+            cacheWidth: cacheWidth,
             gaplessPlayback: true,
             errorBuilder: (context, error, stackTrace) => _placeholder(scheme),
           ),
