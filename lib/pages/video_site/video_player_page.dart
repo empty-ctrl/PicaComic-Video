@@ -42,6 +42,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
   bool _controlsVisible = true;
   Timer? _hideTimer;
 
+  // 左右滑动屏幕调节进度
+  bool _seeking = false;
+  Duration _seekBase = Duration.zero;
+  Duration _seekTarget = Duration.zero;
+  DateTime? _lastPreviewSeekAt;
+
   @override
   void initState() {
     super.initState();
@@ -160,6 +166,80 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
     } else {
       _showControls();
     }
+  }
+
+  /// 左右滑动屏幕调节时间轴：滑动距离按屏幕宽度映射到视频总时长
+  void _onSeekDragStart(DragStartDetails details) {
+    final controller = _controller;
+    if (controller == null) {
+      return;
+    }
+    final value = controller.value;
+    if (value.duration <= Duration.zero) {
+      return;
+    }
+    _hideTimer?.cancel();
+    setState(() {
+      _seeking = true;
+      _seekBase = value.position;
+      _seekTarget = value.position;
+    });
+  }
+
+  void _onSeekDragUpdate(DragUpdateDetails details) {
+    if (!_seeking) {
+      return;
+    }
+    final controller = _controller;
+    if (controller == null) {
+      return;
+    }
+    final durationMs = controller.value.duration.inMilliseconds;
+    if (durationMs <= 0) {
+      return;
+    }
+    final screenWidth = MediaQuery.of(context).size.width;
+    if (screenWidth <= 0) {
+      return;
+    }
+    final deltaMs = details.delta.dx / screenWidth * durationMs;
+    final nextMs =
+        (_seekTarget.inMilliseconds + deltaMs).clamp(0, durationMs).round();
+    setState(() {
+      _seekTarget = Duration(milliseconds: nextMs);
+    });
+    // 拖动过程中节流预览跳转，松手时再精确跳转
+    final now = DateTime.now();
+    final last = _lastPreviewSeekAt;
+    if (last == null || now.difference(last).inMilliseconds >= 180) {
+      _lastPreviewSeekAt = now;
+      unawaited(controller.seekTo(_seekTarget));
+    }
+  }
+
+  void _finishSeek() {
+    if (!_seeking) {
+      return;
+    }
+    final controller = _controller;
+    final target = _seekTarget;
+    setState(() => _seeking = false);
+    _lastPreviewSeekAt = null;
+    if (controller != null) {
+      unawaited(controller.seekTo(target));
+    }
+    _showControls();
+  }
+
+  String _fmtDelta(Duration d) {
+    final negative = d.isNegative;
+    final abs = d.abs();
+    final h = abs.inHours;
+    final m = abs.inMinutes.remainder(60);
+    final s = abs.inSeconds.remainder(60);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final text = h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+    return '${negative ? '-' : '+'}$text';
   }
 
   Future<void> _toggleFullscreen() async {
@@ -364,7 +444,61 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
           ),
         ),
         Positioned.fill(child: _buildControls(context, controller)),
+        if (_seeking) _buildSeekHud(context, controller),
       ],
+    );
+  }
+
+  /// 滑动调节进度时的预览提示（时间 / 总时长 / 快进快退量）
+  Widget _buildSeekHud(
+      BuildContext context, VideoPlayerController controller) {
+    final duration = controller.value.duration;
+    final delta = _seekTarget - _seekBase;
+    return IgnorePointer(
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            color: const Color(0xCC000000),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    delta.isNegative
+                        ? Icons.fast_rewind_rounded
+                        : Icons.fast_forward_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${_fmt(_seekTarget)} / ${_fmt(duration)}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _fmtDelta(delta),
+                style: const TextStyle(
+                  color: Colors.amber,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -387,6 +521,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _onTapVideo,
+          onHorizontalDragStart: _onSeekDragStart,
+          onHorizontalDragUpdate: _onSeekDragUpdate,
+          onHorizontalDragEnd: (_) => _finishSeek(),
+          onHorizontalDragCancel: _finishSeek,
           child: AnimatedOpacity(
             opacity: _controlsVisible ? 1 : 0,
             duration: const Duration(milliseconds: 180),
