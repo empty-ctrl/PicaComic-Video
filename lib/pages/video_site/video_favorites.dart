@@ -141,4 +141,11 @@ class VideoFavorites {
     revision.value++;
     await _persist();
   }
+
+  /// 从 SharedPreferences 重新加载（导入用户数据后调用）
+  static Future<void> reload() async {
+    _loaded = false;
+    _items.clear();
+    await ensureLoaded();
+  }
 }

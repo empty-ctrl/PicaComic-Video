@@ -27,6 +27,8 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/translated_comics_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
 import 'package:pica_comic/pages/video_site/video_favorites_page.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors_page.dart';
 import 'package:pica_comic/pages/video_site/video_history.dart';
 import 'package:pica_comic/pages/video_site/video_history_page.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
@@ -94,6 +96,7 @@ class MePage extends StatelessWidget {
           buildComicSource(context, 1000),
           buildDownload(context, 1000),
           buildVideoFavorite(context, 1000),
+          buildVideoFollowedAuthors(context, 1000),
           buildVideoHistory(context, 1000),
           const _TranslatedComics(),
           buildLocalAddComic(context, 1000),
@@ -131,6 +134,7 @@ class MePage extends StatelessWidget {
                             buildComicSource(context, width),
                             buildDownload(context, width),
                             buildVideoFavorite(context, width),
+                            buildVideoFollowedAuthors(context, width),
                             buildVideoHistory(context, width),
                             const _TranslatedComics(),
                             buildLocalAddComic(context, width),
@@ -155,6 +159,7 @@ class MePage extends StatelessWidget {
                   buildComicSource(context, width),
                   buildDownload(context, width),
                   buildVideoFavorite(context, width),
+                  buildVideoFollowedAuthors(context, width),
                   buildVideoHistory(context, width),
                   const _TranslatedComics(),
                   buildLocalAddComic(context, width),
@@ -579,6 +584,22 @@ class MePage extends StatelessWidget {
     );
   }
 
+  Widget buildVideoFollowedAuthors(BuildContext context, double width) {
+    return ValueListenableBuilder<int>(
+      valueListenable: VideoFollowedAuthors.revision,
+      builder: (context, _, __) {
+        // 懒加载关注列表，加载完成后 revision 自增会自动刷新数量
+        unawaited(VideoFollowedAuthors.ensureLoaded());
+        return _MePageCard(
+          icon: const Icon(Icons.person_add_alt_1_outlined),
+          title: "关注列表".tl,
+          badge: VideoFollowedAuthors.length.toString(),
+          onTap: () => context.to(() => const VideoFollowedAuthorsPage()),
+        );
+      },
+    );
+  }
+
   Widget buildVideoHistory(BuildContext context, double width) {
     return ValueListenableBuilder<int>(
       valueListenable: VideoHistory.revision,
@@ -586,8 +607,8 @@ class MePage extends StatelessWidget {
         // 懒加载历史数据，加载完成后 revision 自增会自动刷新数量
         unawaited(VideoHistory.ensureLoaded());
         return _MePageCard(
-          icon: const Icon(Icons.video_collection_outlined),
-          title: "视频历史".tl,
+          icon: const Icon(Icons.history_rounded),
+          title: "浏览历史".tl,
           badge: VideoHistory.length.toString(),
           onTap: () => context.to(() => const VideoHistoryPage()),
         );

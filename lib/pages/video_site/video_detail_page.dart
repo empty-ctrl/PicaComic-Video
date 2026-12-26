@@ -1,9 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/pages/video_site/video_author_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors_page.dart';
+import 'package:pica_comic/pages/video_site/video_history.dart';
 import 'package:pica_comic/pages/video_site/video_list_page.dart';
 import 'package:pica_comic/pages/video_site/video_player_page.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
@@ -36,6 +41,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
   Future<void> _loadFavorite() async {
     await VideoFavorites.ensureLoaded();
+    await VideoFollowedAuthors.ensureLoaded();
     if (!mounted) {
       return;
     }
@@ -98,6 +104,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _loading = false;
       _detail = detail;
     });
+    // 浏览帖子即记入浏览历史（不只是播放视频）
+    unawaited(VideoHistory.recordView(_resolvedItem(detail)));
   }
 
   void _play(int index) {
@@ -244,10 +252,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   ],
                 ),
               ),
-              Text(
-                'UP主主页'.tl,
-                style: TextStyle(fontSize: 12, color: scheme.primary),
-              ),
+              FollowAuthorButton(author: author, compact: true),
+              const SizedBox(width: 2),
               Icon(Icons.chevron_right_rounded, size: 18, color: scheme.primary),
             ],
           ),

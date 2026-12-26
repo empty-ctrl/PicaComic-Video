@@ -958,6 +958,17 @@ class VideoSiteState {
 
   /// 兼容旧调用
   static Future<void> save() => saveSite(kVideoSite51);
+
+  /// 从 SharedPreferences 重新加载（导入用户数据后调用）
+  static Future<void> reload() async {
+    _loaded = false;
+    _baseUrls[kVideoSite51] = kVideoSiteBaseCandidates.first;
+    _baseUrls[kVideoSiteHj] = kVideoHjBaseCandidates.first;
+    _entryIndexes[kVideoSite51] = 0;
+    _entryIndexes[kVideoSiteHj] = 0;
+    lastSite = kVideoSite51;
+    await ensureLoaded();
+  }
 }
 
 /// 视频站接口（HTML 解析 + 线路自动切换）

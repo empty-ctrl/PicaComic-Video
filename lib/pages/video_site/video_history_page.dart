@@ -3,10 +3,11 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/pages/video_site/video_detail_page.dart';
 import 'package:pica_comic/pages/video_site/video_history.dart';
+import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:pica_comic/pages/video_site/video_widgets.dart';
 import 'package:pica_comic/utils/translations.dart';
 
-/// 视频观看历史页（从主页「视频历史」进入）
+/// 浏览历史页（从主页「浏览历史」进入）：记录浏览过的帖子/播放过的视频
 class VideoHistoryPage extends StatefulWidget {
   const VideoHistoryPage({super.key});
 
@@ -43,8 +44,8 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('清空视频历史'.tl),
-        content: Text('确定要清空全部视频观看记录吗？'.tl),
+        title: Text('清空浏览历史'.tl),
+        content: Text('确定要清空全部浏览记录吗？'.tl),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -77,7 +78,7 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
     final items = VideoHistory.items;
     return Scaffold(
       appBar: Appbar(
-        title: Text('视频历史'.tl),
+        title: Text('浏览历史'.tl),
         actions: [
           if (items.isNotEmpty)
             IconButton(
@@ -89,24 +90,36 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : items.isEmpty
-              ? _buildEmpty(context)
-              : ListView.separated(
+          : ValueListenableBuilder<int>(
+              valueListenable: VideoHistory.revision,
+              builder: (context, _, __) {
+                final list = VideoHistory.items;
+                if (list.isEmpty) {
+                  return _buildEmpty(context);
+                }
+                return ListView.separated(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-                  itemCount: items.length,
+                  itemCount: list.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
-                    final entry = items[index];
+                    final entry = list[index];
+                    final site = videoSiteName(entry.item.site);
+                    final watched =
+                        entry.partTitle.isNotEmpty || entry.partIndex > 0;
+                    final subtitle = watched
+                        ? '$site · 看到第 ${entry.partIndex + 1} 段 · ${_fmt(entry.time)}'
+                        : '$site · 浏览于 ${_fmt(entry.time)}';
                     return _HistoryTile(
                       entry: entry,
-                      subtitle:
-                          '看到第 ${entry.partIndex + 1} 段 · ${_fmt(entry.time)}',
+                      subtitle: subtitle,
                       onTap: () => context.to(
                           () => VideoDetailPage(item: entry.item)),
                       onRemove: () => _remove(entry),
                     );
                   },
-                ),
+                );
+              },
+            ),
     );
   }
 
@@ -118,16 +131,15 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.video_collection_outlined,
-                size: 52, color: scheme.outline),
+            Icon(Icons.history_rounded, size: 52, color: scheme.outline),
             const SizedBox(height: 10),
             Text(
-              '还没有观看记录'.tl,
+              '还没有浏览记录'.tl,
               style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 6),
             Text(
-              '播放过的视频会自动记录在这里'.tl,
+              '浏览过的帖子会自动记录在这里'.tl,
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12.5, color: scheme.outline),
             ),

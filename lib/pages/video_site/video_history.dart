@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 一条视频观看记录
+/// 一条浏览记录（浏览过的帖子/播放过的视频）
 class VideoHistoryEntry {
   VideoHistoryEntry({
     required this.item,
@@ -23,7 +23,8 @@ class VideoHistoryEntry {
   final DateTime time;
 }
 
-/// 视频观看历史（本地持久化，主页「视频历史」入口）
+/// 浏览历史（本地持久化，主页「浏览历史」入口）：打开帖子详情即记录，
+/// 播放视频时额外记录看到的分段进度
 class VideoHistory {
   static const String _prefKey = 'video_history_v1';
 
@@ -105,6 +106,42 @@ class VideoHistory {
     }
   }
 
+  /// 记录一次帖子浏览（打开详情页）：同一帖子只保留最新一条并排在最前，
+  /// 已看过的视频保留原分段进度
+  static Future<void> recordView(VideoItem item) async {
+    await ensureLoaded();
+    final oldIdx = _items.indexWhere((e) => e.item.key == item.key);
+    int partIndex = 0;
+    String partTitle = '';
+    if (oldIdx >= 0) {
+      partIndex = _items[oldIdx].partIndex;
+      partTitle = _items[oldIdx].partTitle;
+      _items.removeAt(oldIdx);
+    }
+    _items.insert(
+      0,
+      VideoHistoryEntry(
+        item: VideoItem(
+          path: item.path,
+          title: item.title,
+          cover: item.cover,
+          date: item.date,
+          site: item.site,
+          authorName: item.authorName,
+          authorPath: item.authorPath,
+        ),
+        partIndex: partIndex,
+        partTitle: partTitle,
+        time: DateTime.now(),
+      ),
+    );
+    if (_items.length > _maxEntries) {
+      _items.removeRange(_maxEntries, _items.length);
+    }
+    revision.value++;
+    await _persist();
+  }
+
   /// 记录一次观看：同一视频只保留最新一条并排在最前
   static Future<void> record(
     VideoItem item, {
@@ -155,5 +192,12 @@ class VideoHistory {
     _items.clear();
     revision.value++;
     await _persist();
+  }
+
+  /// 从 SharedPreferences 重新加载（导入用户数据后调用）
+  static Future<void> reload() async {
+    _loaded = false;
+    _items.clear();
+    await ensureLoaded();
   }
 }

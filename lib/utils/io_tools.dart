@@ -24,6 +24,7 @@ import 'package:pica_comic/foundation/sqlite_connection.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/pages/video_site/video_backup.dart';
 import 'package:pica_comic/utils/io_extensions.dart';
 import 'package:pica_comic/utils/zip_utils.dart';
 
@@ -321,7 +322,7 @@ Future<void> checkDownloadPath() async {
 }
 
 Future<String?> _exportData(String path, String appdataString,
-    String? downloadPath, String outPath) async {
+    String? downloadPath, String outPath, String videoDataString) async {
   var encode = createPortableZipWriter(outPath);
   try {
     void addDirectoryToZip(Directory directory, String zipPath) {
@@ -352,6 +353,12 @@ Future<String?> _exportData(String path, String appdataString,
     file.createSync();
     file.writeAsStringSync(appdataString);
     encode.addFile(file.uri.pathSegments.last, file.path);
+    // 视频功能数据（浏览历史/视频收藏/关注作者/线路与分类记忆）
+    var videoDataFile = File("$path${pathSep}video_data.json");
+    if (videoDataString.isNotEmpty) {
+      videoDataFile.writeAsStringSync(videoDataString);
+      encode.addFile('video_data.json', videoDataFile.path);
+    }
     var localFavorite = File("$path${pathSep}local_favorite.db");
     var history = File("$path${pathSep}history.db");
     var translationStore = File("$path${pathSep}image_translation.db");
@@ -427,6 +434,10 @@ Future<String?> _exportData(String path, String appdataString,
     if (localAddComicMarker.existsSync()) {
       localAddComicMarker.deleteSync();
     }
+    final videoDataTmp = File("$path${pathSep}video_data.json");
+    if (videoDataTmp.existsSync()) {
+      videoDataTmp.deleteSync();
+    }
     for (final markerName in [
       'chapter_comments.marker',
       'comic_comments.marker'
@@ -465,10 +476,16 @@ Future<String> exportDataToFile(bool includeDownload, String outPath) async {
         Log.warning('Export Data', 'Failed to checkpoint details cache: $e\n$s');
       }
     }
+    var videoDataString = '';
+    try {
+      videoDataString = await VideoDataBackup.exportJson();
+    } catch (e, s) {
+      Log.warning('Export Data', 'Failed to export video data: $e\n$s');
+    }
     var res = await compute<List<String?>, String?>(
-        (message) =>
-            _exportData(message[0]!, message[1]!, message[2], message[3]!),
-        [path, appdataString, downloadPath, outPath]);
+        (message) => _exportData(
+            message[0]!, message[1]!, message[2], message[3]!, message[4]!),
+        [path, appdataString, downloadPath, outPath, videoDataString]);
 
     if (res != null) {
       throw Exception(res);
@@ -665,6 +682,10 @@ Future<bool> importData([String? filePath]) async {
       if (detailsCache.existsSync()) {
         detailsCache.copySync('$path/details_cache.db');
       }
+      var videoDataFile = File('$path/dataTemp/video_data.json');
+      if (videoDataFile.existsSync()) {
+        videoDataFile.copySync('$path/video_data_import.json');
+      }
       var localComicFolders = File('$path/dataTemp/local_comic_folders.json');
       if (localComicFolders.existsSync()) {
         localComicFolders.copySync('$path/local_comic_folders.json');
@@ -753,11 +774,28 @@ Future<bool> importData([String? filePath]) async {
   if (!dataReadRes) {
     LogManager.addLog(
         LogLevel.error, "Appdata", "appdata.readDataFromJson(json) failed");
+    final leftover = File("$path${pathSep}video_data_import.json");
+    if (leftover.existsSync()) {
+      leftover.deleteSync();
+    }
     return false;
   }
   await LocalFavoritesManager().readData();
   LocalFavoritesManager().updateUI();
   await HistoryManager().tryUpdateDb();
+  // 恢复视频功能数据（浏览历史/视频收藏/关注作者/线路与分类记忆）
+  try {
+    final videoImportFile = File("$path${pathSep}video_data_import.json");
+    if (videoImportFile.existsSync()) {
+      final raw = videoImportFile.readAsStringSync();
+      videoImportFile.deleteSync();
+      if (raw.isNotEmpty) {
+        await VideoDataBackup.importJson(raw);
+      }
+    }
+  } catch (e, s) {
+    Log.warning('Import Data', 'Failed to import video data: $e\n$s');
+  }
   return true;
 }
 

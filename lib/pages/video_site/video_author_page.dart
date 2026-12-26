@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/pages/video_site/video_detail_page.dart';
 import 'package:pica_comic/pages/video_site/video_favorites.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors.dart';
+import 'package:pica_comic/pages/video_site/video_followed_authors_page.dart';
 import 'package:pica_comic/pages/video_site/video_site_api.dart';
 import 'package:pica_comic/pages/video_site/video_widgets.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -47,6 +51,7 @@ class _VideoAuthorPageState extends State<VideoAuthorPage> {
     super.initState();
     _author = widget.author;
     _scrollController.addListener(_onScroll);
+    unawaited(VideoFollowedAuthors.ensureLoaded());
     _loadFirstPage();
   }
 
@@ -100,6 +105,8 @@ class _VideoAuthorPageState extends State<VideoAuthorPage> {
         );
       }
     });
+    // 已关注该UP主时同步最新资料（头像/粉丝数/签名等）
+    unawaited(VideoFollowedAuthors.update(_author));
   }
 
   Future<void> _loadMore() async {
@@ -292,6 +299,10 @@ class _VideoAuthorPageState extends State<VideoAuthorPage> {
                   ],
                 ),
               ),
+              if (a.id.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                FollowAuthorButton(author: a),
+              ],
             ],
           ),
           if (a.bio.isNotEmpty) ...[
@@ -402,6 +413,7 @@ class _VideoAuthorListPageState extends State<VideoAuthorListPage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    unawaited(VideoFollowedAuthors.ensureLoaded());
     _loadFirstPage();
   }
 
@@ -596,6 +608,8 @@ class _AuthorTile extends StatelessWidget {
                 ],
               ),
             ),
+            const SizedBox(width: 6),
+            FollowAuthorButton(author: author, compact: true),
             Icon(Icons.chevron_right_rounded, color: scheme.outline),
           ],
         ),

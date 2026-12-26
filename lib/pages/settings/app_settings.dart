@@ -741,7 +741,7 @@ void exportDataSetting(BuildContext context) {
         context: context,
         builder: (context) => fluent.ContentDialog(
               title: Text("导出用户数据".tl),
-              content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl),
+              content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论, 视频浏览历史, 视频收藏, 关注作者, 视频线路等数据".tl),
               actions: [
                 fluent.Button(
                     onPressed: () => App.globalBack(), child: Text("取消".tl)),
@@ -766,7 +766,7 @@ void exportDataSetting(BuildContext context) {
       context: context,
       builder: (context) => ContentDialog(
             title: "导出用户数据".tl,
-            content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl).paddingHorizontal(16).paddingVertical(8),
+            content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论, 视频浏览历史, 视频收藏, 关注作者, 视频线路等数据".tl).paddingHorizontal(16).paddingVertical(8),
             actions: [
               Button.text(
                   onPressed: () {
@@ -789,7 +789,7 @@ void importDataSetting(BuildContext context) {
       context: context,
       builder: (context) => ContentDialog(
             title: "导入用户数据".tl,
-            content: Text("${"将导入设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据, 现在的所有数据将会被覆盖".tl}"
+            content: Text("${"将导入设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论, 视频浏览历史, 视频收藏, 关注作者, 视频线路等数据, 现在的所有数据将会被覆盖".tl}"
                 "\n${"如果导入的数据中包含下载数据, 则当前的下载数据也将被覆盖".tl}").paddingHorizontal(16).paddingVertical(8),
             actions: [
               Button.filled(
