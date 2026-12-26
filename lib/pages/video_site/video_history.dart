@@ -10,6 +10,7 @@ class VideoHistoryEntry {
     required this.item,
     required this.partIndex,
     required this.partTitle,
+    this.positionMs = 0,
     required this.time,
   });
 
@@ -20,7 +21,12 @@ class VideoHistoryEntry {
 
   final String partTitle;
 
+  /// 该分段上次播放到的位置（毫秒，用于续播）
+  final int positionMs;
+
   final DateTime time;
+
+  Duration get position => Duration(milliseconds: positionMs);
 }
 
 /// 浏览历史（本地持久化，主页「浏览历史」入口）：打开帖子详情即记录，
@@ -40,6 +46,16 @@ class VideoHistory {
   static List<VideoHistoryEntry> get items => List.unmodifiable(_items);
 
   static int get length => _items.length;
+
+  /// 查找某帖子的浏览/播放记录（含上次看到的分段与进度）
+  static VideoHistoryEntry? find(VideoItem item) {
+    for (final e in _items) {
+      if (e.item.key == item.key) {
+        return e;
+      }
+    }
+    return null;
+  }
 
   static Future<void> ensureLoaded() async {
     if (_loaded) {
@@ -70,9 +86,13 @@ class VideoHistory {
                   site: kVideoSites.contains((e['site'] ?? '').toString())
                       ? (e['site'] ?? '').toString()
                       : kVideoSite51,
+                  authorName: e['authorName']?.toString(),
+                  authorPath: e['authorPath']?.toString(),
                 ),
                 partIndex: int.tryParse((e['partIndex'] ?? '0').toString()) ?? 0,
                 partTitle: (e['partTitle'] ?? '').toString(),
+                positionMs:
+                    int.tryParse((e['positionMs'] ?? '0').toString()) ?? 0,
                 time: DateTime.fromMillisecondsSinceEpoch(millis),
               ));
             }
@@ -97,6 +117,7 @@ class VideoHistory {
                 'site': e.item.site,
                 'partIndex': e.partIndex,
                 'partTitle': e.partTitle,
+                'positionMs': e.positionMs,
                 'time': e.time.millisecondsSinceEpoch.toString(),
               })
           .toList();
@@ -113,9 +134,11 @@ class VideoHistory {
     final oldIdx = _items.indexWhere((e) => e.item.key == item.key);
     int partIndex = 0;
     String partTitle = '';
+    int positionMs = 0;
     if (oldIdx >= 0) {
       partIndex = _items[oldIdx].partIndex;
       partTitle = _items[oldIdx].partTitle;
+      positionMs = _items[oldIdx].positionMs;
       _items.removeAt(oldIdx);
     }
     _items.insert(
@@ -132,6 +155,7 @@ class VideoHistory {
         ),
         partIndex: partIndex,
         partTitle: partTitle,
+        positionMs: positionMs,
         time: DateTime.now(),
       ),
     );
@@ -142,11 +166,12 @@ class VideoHistory {
     await _persist();
   }
 
-  /// 记录一次观看：同一视频只保留最新一条并排在最前
+  /// 记录一次观看（含看到的分段与进度，用于下次续播）：同一视频只保留最新一条并排在最前
   static Future<void> record(
     VideoItem item, {
     int partIndex = 0,
     String partTitle = '',
+    int positionMs = 0,
   }) async {
     await ensureLoaded();
     _items.removeWhere((e) => e.item.key == item.key);
@@ -164,6 +189,7 @@ class VideoHistory {
         ),
         partIndex: partIndex,
         partTitle: partTitle,
+        positionMs: positionMs < 0 ? 0 : positionMs,
         time: DateTime.now(),
       ),
     );

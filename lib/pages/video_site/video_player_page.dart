@@ -30,7 +30,8 @@ class VideoPlayerPage extends StatefulWidget {
   State<VideoPlayerPage> createState() => _VideoPlayerPageState();
 }
 
-class _VideoPlayerPageState extends State<VideoPlayerPage> {
+class _VideoPlayerPageState extends State<VideoPlayerPage>
+    with WidgetsBindingObserver {
   static double _lastSpeed = 1.0;
 
   VideoPlayerController? _controller;
@@ -42,6 +43,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
   bool _controlsVisible = true;
   Timer? _hideTimer;
 
+  // 续播进度保存
+  Timer? _progressTimer;
+  int? _lastSavedPos;
+  int? _lastSavedPart;
+
   // 左右滑动屏幕调节进度
   bool _seeking = false;
   Duration _seekBase = Duration.zero;
@@ -51,6 +57,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _index = widget.initialIndex.clamp(0, widget.parts.length - 1).toInt();
     _speed = _lastSpeed;
     _initController();
@@ -59,6 +66,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _progressTimer?.cancel();
+    // 退出前保存当前播放进度，下次进入续播
+    _saveProgress(force: true);
+    WidgetsBinding.instance.removeObserver(this);
     final controller = _controller;
     _controller = null;
     if (controller != null) {
@@ -67,6 +78,58 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
     }
     _restoreSystemUi();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _saveProgress(force: true);
+    }
+  }
+
+  /// 定时保存播放进度（每 5 秒，进度变化时写入历史记录）
+  void _startProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      _saveProgress();
+    });
+  }
+
+  /// 保存当前分段播放位置；已播完则清零（下次从头播放）
+  void _saveProgress({bool force = false}) {
+    final controller = _controller;
+    final item = widget.item;
+    if (controller == null || item == null) {
+      return;
+    }
+    if (!controller.value.isInitialized) {
+      return;
+    }
+    if (_index < 0 || _index >= widget.parts.length) {
+      return;
+    }
+    final value = controller.value;
+    final durationMs = value.duration.inMilliseconds;
+    var posMs = value.position.inMilliseconds;
+    if (posMs < 0) {
+      posMs = 0;
+    }
+    if (durationMs > 0 && posMs >= durationMs - 1500) {
+      posMs = 0;
+    }
+    if (!force && _lastSavedPart == _index && _lastSavedPos == posMs) {
+      return;
+    }
+    _lastSavedPart = _index;
+    _lastSavedPos = posMs;
+    unawaited(VideoHistory.record(
+      item,
+      partIndex: _index,
+      partTitle: widget.parts[_index].title,
+      positionMs: posMs,
+    ));
   }
 
   void _onControllerChanged() {
@@ -84,6 +147,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
 
   Future<void> _initController() async {
     _hideTimer?.cancel();
+    _progressTimer?.cancel();
     final old = _controller;
     _controller = null;
     if (old != null) {
@@ -118,6 +182,24 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
         });
         return;
       }
+      // 续播：上次看到的是同一分段时，跳转到上次的播放位置
+      var startPosMs = 0;
+      final item = widget.item;
+      if (item != null) {
+        await VideoHistory.ensureLoaded();
+        final saved = VideoHistory.find(item);
+        final durationMs = controller.value.duration.inMilliseconds;
+        if (saved != null &&
+            saved.partIndex == _index &&
+            saved.positionMs > 0 &&
+            (durationMs <= 0 || saved.positionMs < durationMs - 1500)) {
+          startPosMs = saved.positionMs;
+          await controller.seekTo(Duration(milliseconds: startPosMs));
+          if (!mounted || _controller != controller) {
+            return;
+          }
+        }
+      }
       await controller.setPlaybackSpeed(_speed);
       await controller.play();
       if (!mounted || _controller != controller) {
@@ -125,11 +207,17 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
       }
       setState(() => _initializing = false);
       _showControls();
-      final item = widget.item;
       if (item != null) {
-        unawaited(VideoHistory.record(item,
-            partIndex: _index, partTitle: part.title));
+        _lastSavedPart = _index;
+        _lastSavedPos = startPosMs;
+        unawaited(VideoHistory.record(
+          item,
+          partIndex: _index,
+          partTitle: part.title,
+          positionMs: startPosMs,
+        ));
       }
+      _startProgressTimer();
     } catch (_) {
       if (!mounted || _controller != controller) {
         return;
@@ -274,6 +362,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
     if (index < 0 || index >= widget.parts.length || index == _index) {
       return;
     }
+    _progressTimer?.cancel();
+    _saveProgress(force: true);
+    _lastSavedPart = null;
+    _lastSavedPos = null;
     setState(() => _index = index);
     _initController();
   }

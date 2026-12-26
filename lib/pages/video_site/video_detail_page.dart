@@ -42,10 +42,20 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   Future<void> _loadFavorite() async {
     await VideoFavorites.ensureLoaded();
     await VideoFollowedAuthors.ensureLoaded();
+    await VideoHistory.ensureLoaded();
     if (!mounted) {
       return;
     }
     setState(() => _isFav = VideoFavorites.containsItem(widget.item));
+  }
+
+  String _fmtPosition(int ms) {
+    final d = Duration(milliseconds: ms < 0 ? 0 : ms);
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final sec = d.inSeconds.remainder(60);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
   }
 
   /// 详情加载后用详情页的标题/封面/日期补全列表项（从搜索进入时列表项可能没有标题）
@@ -426,16 +436,37 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ],
               if (detail.parts.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                // 主播放按钮：直接播放第一段
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () => _play(0),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(
-                      detail.parts.length == 1 ? '立即播放'.tl : '从第 1 段开始播放'.tl,
-                    ),
-                  ),
+                // 主播放按钮：有上次进度时显示「继续播放 · 第 N 段 mm:ss」并从上次位置续播
+                ValueListenableBuilder<int>(
+                  valueListenable: VideoHistory.revision,
+                  builder: (context, _, __) {
+                    final found = VideoHistory.find(_resolvedItem(detail));
+                    final saved = (found != null &&
+                            found.partIndex >= 0 &&
+                            found.partIndex < detail.parts.length &&
+                            (found.positionMs > 0 || found.partIndex > 0))
+                        ? found
+                        : null;
+                    final String label;
+                    if (saved != null) {
+                      final pos = _fmtPosition(saved.positionMs);
+                      label = detail.parts.length > 1
+                          ? '继续播放 · 第 ${saved.partIndex + 1} 段 $pos'
+                          : '继续播放 · $pos';
+                    } else {
+                      label = detail.parts.length == 1
+                          ? '立即播放'.tl
+                          : '从第 1 段开始播放'.tl;
+                    }
+                    return SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () => _play(saved?.partIndex ?? 0),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: Text(label),
+                      ),
+                    );
+                  },
                 ),
               ],
               if (detail.tags.isNotEmpty) ...[

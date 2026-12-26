@@ -73,6 +73,15 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
     return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
   }
 
+  String _fmtPosition(int ms) {
+    final d = Duration(milliseconds: ms < 0 ? 0 : ms);
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final sec = d.inSeconds.remainder(60);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = VideoHistory.items;
@@ -104,10 +113,14 @@ class _VideoHistoryPageState extends State<VideoHistoryPage> {
                   itemBuilder: (context, index) {
                     final entry = list[index];
                     final site = videoSiteName(entry.item.site);
-                    final watched =
-                        entry.partTitle.isNotEmpty || entry.partIndex > 0;
+                    final watched = entry.partTitle.isNotEmpty ||
+                        entry.partIndex > 0 ||
+                        entry.positionMs > 0;
+                    final posText = entry.positionMs > 0
+                        ? ' ${_fmtPosition(entry.positionMs)}'
+                        : '';
                     final subtitle = watched
-                        ? '$site · 看到第 ${entry.partIndex + 1} 段 · ${_fmt(entry.time)}'
+                        ? '$site · 看到第 ${entry.partIndex + 1} 段$posText · ${_fmt(entry.time)}'
                         : '$site · 浏览于 ${_fmt(entry.time)}';
                     return _HistoryTile(
                       entry: entry,
