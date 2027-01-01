@@ -31,6 +31,15 @@ const List<String> kVideoSiteHomewayUrls = [
 
 /// 内置候选线路（自动发现失败时使用；发现成功时以发现结果为准）
 const List<String> kVideoSiteBaseCandidates = [
+  // 2026-12-28 换线后的最新线路（入口 51ship5.com -> 中转页）
+  'https://basic.cftbtoaxx.cc',
+  'https://advise.cftbtoaxx.cc',
+  'https://amazing.cftbtoaxx.cc',
+  'https://d2jnvjc04u1wtv.cloudfront.net',
+  'https://line36014829.zckjhvwtg.cc',
+  'https://line0c9bf052.zckjhvwtg.cc',
+  'https://linef814998e.zckjhvwtg.cc',
+  // 旧线路（保留作兜底）
   'https://d2zewynuu6v93d.cloudfront.net',
   'https://d1mpo7hcskrpu0.cloudfront.net',
   'https://line5f9c4460.tvwmkuvby.cc',
@@ -365,6 +374,8 @@ class VideoSiteLineDiscovery {
 
   static final RegExp _urlRe = RegExp(r'''https?://[^\s"'<>\\]+''');
   static final RegExp _hrefRe = RegExp(r'''href=["'](https?://[^"']+)["']''');
+  static final RegExp _jsRedirectRe = RegExp(
+      r'''(?:location\.(?:replace|assign)\s*\(\s*|location\.href\s*=\s*|window\.location\s*=\s*)["'](https?://[^"']+)["']''');
   static final RegExp _categoryLinkRe =
       RegExp(r'''https?://([^/"'\s<>]+)/category/''');
   static final RegExp _shipEntryRe = RegExp(r'^51ship\d+\.com$');
@@ -424,15 +435,15 @@ class VideoSiteLineDiscovery {
   static Future<List<String>> _run() async {
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 4),
-      receiveTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 5),
       followRedirects: true,
-      maxRedirects: 3,
+      maxRedirects: 4,
       validateStatus: (_) => true,
       headers: const {'User-Agent': mobileUA},
     ));
 
     Future<String?> fetch(String url,
-        {Duration timeout = const Duration(seconds: 6)}) async {
+        {Duration timeout = const Duration(seconds: 5)}) async {
       try {
         final res = await dio
             .get<String>(url, options: Options(responseType: ResponseType.plain))
@@ -446,9 +457,7 @@ class VideoSiteLineDiscovery {
       return null;
     }
 
-    // 1) 回家的路地址发布页
-    //    - 页面里的"最新地址/备用地址"（形如 51ship4.com）是入口页
-    //    - 页面里指向 /category/ 的链接，其域名本身就是一条可用线路
+    // 1) "回家的路"地址发布页 + 内置入口页（官方最新/备用地址）并发抓取
     final entryPages = <String>[];
     final directCandidates = <String>[];
     void addEntryHost(String host) {
@@ -461,8 +470,22 @@ class VideoSiteLineDiscovery {
       }
     }
 
-    final homeHtmls =
-        await Future.wait(kVideoSiteHomewayUrls.map((u) => fetch(u)));
+    void addDirect(String base) {
+      if (!directCandidates.contains(base)) {
+        directCandidates.add(base);
+      }
+    }
+
+    addEntryHost('51ship5.com');
+    addEntryHost('51ship4.com');
+    addEntryHost('51ship1.com');
+    final builtinEntryFutures = <String, Future<String?>>{
+      for (final u in entryPages)
+        u: fetch(u, timeout: const Duration(seconds: 4)),
+    };
+
+    final homeHtmls = await Future.wait(
+        kVideoSiteHomewayUrls.map((u) => fetch(u, timeout: const Duration(seconds: 4))));
     for (var i = 0; i < kVideoSiteHomewayUrls.length; i++) {
       final html = homeHtmls[i];
       if (html == null) {
@@ -474,28 +497,38 @@ class VideoSiteLineDiscovery {
         if (_isExcludedHost(host)) {
           continue;
         }
-        final base = 'https://$host';
-        if (!directCandidates.contains(base)) {
-          directCandidates.add(base);
-        }
+        addDirect('https://$host');
       }
       for (final m in _urlRe.allMatches(html)) {
         final host = Uri.tryParse(m.group(0)!)?.host.toLowerCase() ?? '';
         addEntryHost(host);
       }
     }
-    addEntryHost('51ship4.com');
-    addEntryHost('51ship1.com');
 
-    // 2) 入口页 -> 线路选择页（入口页通常是 JS 跳转页，页面里带有目标链接）
+    // 2) 入口页：可能是 JS 跳转壳（51ship5.com 等）或线路选择页，提取其中链接
+    final entryUrls = entryPages.take(4).toList();
+    final entryHtmls = await Future.wait(entryUrls.map((u) async {
+      final f = builtinEntryFutures[u];
+      if (f != null) {
+        return await f;
+      }
+      return await fetch(u, timeout: const Duration(seconds: 4));
+    }));
     final linePages = <String>[];
-    final entryHtmls = await Future.wait(entryPages.take(3).map((u) => fetch(u)));
+    final lineCandidates = <String>[];
     for (final html in entryHtmls) {
       if (html == null) {
         continue;
       }
+      final targets = <String>[];
+      for (final m in _jsRedirectRe.allMatches(html)) {
+        targets.add(m.group(1)!);
+      }
       for (final m in _hrefRe.allMatches(html)) {
-        final uri = Uri.tryParse(m.group(1)!);
+        targets.add(m.group(1)!);
+      }
+      for (final t in targets) {
+        final uri = Uri.tryParse(t);
         if (uri == null || uri.host.isEmpty) {
           continue;
         }
@@ -503,17 +536,21 @@ class VideoSiteLineDiscovery {
         if (_isExcludedHost(host)) {
           continue;
         }
-        final u = '${uri.scheme}://$host/';
+        final base = '${uri.scheme}://$host';
+        final u = '$base/';
         if (!linePages.contains(u)) {
           linePages.add(u);
+        }
+        if (!lineCandidates.contains(base)) {
+          lineCandidates.add(base);
         }
       }
     }
 
-    // 3) 线路选择页 -> 线路地址列表
-    final candidates = <String>[...directCandidates];
+    // 3) 线路选择页 -> 线路域名列表
+    final candidates = <String>[...directCandidates, ...lineCandidates];
     final linePageHtmls =
-        await Future.wait(linePages.take(3).map((u) => fetch(u)));
+        await Future.wait(linePages.take(4).map((u) => fetch(u)));
     for (final html in linePageHtmls) {
       if (html == null) {
         continue;
@@ -537,8 +574,9 @@ class VideoSiteLineDiscovery {
       candidates.addAll(kVideoSiteBaseCandidates);
     }
 
-    // 4) 并发访问每条候选线路：校验能否打开站点，同时记录耗时，按最快的排前面
-    final checkList = candidates.take(12).toList();
+    // 4) 并发访问每条候选线路：校验是否是真正的站点首页（含文章列表结构），
+    //    同时记录耗时，按最快的排前面（线路选择页/中转页不含文章列表，会被排除）
+    final checkList = candidates.take(16).toList();
     final checks = await Future.wait(checkList.map((base) async {
       final sw = Stopwatch()..start();
       String? html;
@@ -551,10 +589,12 @@ class VideoSiteLineDiscovery {
       if (html == null) {
         return null;
       }
-      if (html.contains('51视频网') || html.contains('/category/')) {
-        return MapEntry(base, sw.elapsedMilliseconds);
+      final ok = html.contains('blog-background') ||
+          (html.contains('itemscope') && html.contains('/archives/'));
+      if (!ok) {
+        return null;
       }
-      return null;
+      return MapEntry(base, sw.elapsedMilliseconds);
     }));
     final ranked = checks.whereType<MapEntry<String, int>>().toList()
       ..sort((a, b) => a.value.compareTo(b.value));
@@ -978,8 +1018,8 @@ class VideoSiteApi {
 
   // [net-begin]
   static Dio _newDio() => Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 12),
+        connectTimeout: const Duration(seconds: 6),
+        receiveTimeout: const Duration(seconds: 9),
         followRedirects: true,
         maxRedirects: 5,
         validateStatus: (_) => true,
@@ -993,7 +1033,7 @@ class VideoSiteApi {
 
   /// 重新发现并测速选择当前最快线路（带超时预算）
   static Future<bool> _discoverLines(String site,
-      {Duration budget = const Duration(seconds: 9)}) async {
+      {Duration budget = const Duration(seconds: 15)}) async {
     try {
       final discovered = site == kVideoSiteHj
           ? await HjLineDiscovery.discover(force: true).timeout(budget)
@@ -1008,7 +1048,42 @@ class VideoSiteApi {
     }
   }
 
+  /// 并发请求多条线路，返回最先成功（200 且非空）的一条（线路, HTML）
+  static Future<MapEntry<String, String>?> _raceLines(
+      Dio dio, List<String> bases, String path) {
+    final completer = Completer<MapEntry<String, String>?>();
+    var pending = bases.length;
+    if (pending == 0) {
+      return Future.value(null);
+    }
+    for (final base in bases) {
+      () async {
+        try {
+          final res = await dio
+              .get<String>('$base$path',
+                  options: Options(responseType: ResponseType.plain))
+              .timeout(const Duration(seconds: 8));
+          final body = res.data ?? '';
+          if (res.statusCode == 200 && body.isNotEmpty) {
+            if (!completer.isCompleted) {
+              completer.complete(MapEntry(base, body));
+            }
+            return;
+          }
+        } catch (_) {
+          // 忽略单条线路失败
+        }
+        pending--;
+        if (pending == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }();
+    }
+    return completer.future;
+  }
+
   /// 依次尝试各条线路请求同一个路径，成功返回页面 HTML；全部失败返回 null。
+  /// 先试当前线路（上次测速最快），失败后其余线路并发尝试（谁先成功用谁）；
   /// 全部线路失败时会重新发现/测速一次再重试。
   static Future<String?> _getHtml(String path,
       {String site = kVideoSite51}) async {
@@ -1027,36 +1102,17 @@ class VideoSiteApi {
 
     final dio = _newDio();
     for (var round = 0; round < 2; round++) {
-      final tried = <String>{};
-      var current = VideoSiteState.baseUrlFor(site);
-      while (!tried.contains(current)) {
-        tried.add(current);
-        try {
-          final res = await dio
-              .get<String>('$current$path',
-                  options: Options(responseType: ResponseType.plain))
-              .timeout(const Duration(seconds: 15));
-          final body = res.data ?? '';
-          if (res.statusCode == 200 && body.isNotEmpty) {
-            if (current != VideoSiteState.baseUrlFor(site)) {
-              VideoSiteState.rememberBase(site, current);
-            }
-            return body;
-          }
-        } catch (_) {
-          // 尝试下一条线路
+      final current = VideoSiteState.baseUrlFor(site);
+      final lines = <String>[
+        current,
+        ...VideoSiteState.linesOf(site).where((e) => e != current),
+      ].take(6).toList();
+      final won = await _raceLines(dio, lines, path);
+      if (won != null) {
+        if (won.key != VideoSiteState.baseUrlFor(site)) {
+          VideoSiteState.rememberBase(site, won.key);
         }
-        String? next;
-        for (final line in VideoSiteState.linesOf(site)) {
-          if (!tried.contains(line)) {
-            next = line;
-            break;
-          }
-        }
-        if (next == null) {
-          break;
-        }
-        current = next;
+        return won.value;
       }
       if (round == 0) {
         final ok = await _discoverLines(site);

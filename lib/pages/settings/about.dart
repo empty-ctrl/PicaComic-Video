@@ -137,7 +137,7 @@ class _AboutSettingsState extends State<AboutSettings> {
             ListTile(
              leading: const Icon(Icons.code),
               title: Text("项目地址".tl),
-              subtitle: Text("ccbkv/PicaComic".tl),
+              subtitle: Text("empty-ctrl/PicaComic-Video".tl),
               trailing: const Icon(Icons.open_in_new),
               onTap: () => AppUrlLauncher.launchExternalUrl(kProjectRepoUrl),
             ),

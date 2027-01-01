@@ -27,7 +27,9 @@ import '../../pages/ehentai/eh_script_login_page.dart';
 import '../../pages/script_login_page.dart';
 import '../../pages/settings/pikacg_leavemsg_page.dart';
 import '../../pages/settings/user_comments_page.dart';
+import '../../pages/thishentai/thishentai_source.dart';
 import '../../pages/video_site/video_comic_source.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_build_in_category.dart' show ehCategory;
 import 'built_in/ehentai.dart';
 import 'built_in/hitomi.dart';
@@ -156,9 +158,42 @@ class ComicSource {
     if (!sources.any((e) => e.key == kVideoHjSourceKey)) {
       sources.add(videoHjSource);
     }
+    // 内嵌的 thisHentai 漫画源（漫画板块：探索页/分类页/搜索目标/详情/阅读）
+    if (!sources.any((e) => e.key == kThisHentaiSourceKey)) {
+      sources.add(thisHentaiSource);
+      await _ensureThisHentaiTabs();
+    }
     // 绅士漫画：从发布页 wnacglink.com 拉取线路、测速并自动选择当前最快线路
     if (sources.any((e) => e.key == 'htmanga')) {
       unawaited(HtLineDiscovery.autoSelectFastest());
+    }
+  }
+
+  /// 首次注册 thisHentai 源时，把它的探索页/分类页加入默认显示（只加一次，
+  /// 之后用户手动移除不会被再次加回）
+  static Future<void> _ensureThisHentaiTabs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('thishentai_tab_added_v1') == true) {
+        return;
+      }
+      var changed = false;
+      final explore = appdata.appSettings.explorePages;
+      if (!explore.contains(kThisHentaiExploreTitle)) {
+        appdata.appSettings.explorePages = [...explore, kThisHentaiExploreTitle];
+        changed = true;
+      }
+      final categories = appdata.appSettings.categoryPages;
+      if (!categories.contains(kThisHentaiSourceKey)) {
+        appdata.appSettings.categoryPages = [...categories, kThisHentaiSourceKey];
+        changed = true;
+      }
+      if (changed) {
+        await appdata.updateSettings(false);
+      }
+      await prefs.setBool('thishentai_tab_added_v1', true);
+    } catch (_) {
+      // 忽略设置写入失败
     }
   }
 

@@ -55,6 +55,134 @@ class ImageManager {
 
   ImageManager._create();
 
+  /// 规范化图片地址：去掉空白/反引号，修正协议相对地址与重复协议
+  static String normalizeImageUrl(String url) {
+    var s = url.trim();
+    if (s.isEmpty) {
+      return s;
+    }
+    s = s.replaceAll('`', '').trim();
+    if (s.startsWith('//')) {
+      s = 'https:$s';
+    }
+    if (s.startsWith('https:https://')) {
+      s = s.substring(6);
+    }
+    if (s.startsWith('http:https://')) {
+      s = 'https://${s.substring('http:https://'.length)}';
+    }
+    final m = RegExp(r'^(https?:)/{2,}(.*)$').firstMatch(s);
+    if (m != null) {
+      s = '${m.group(1)}//${m.group(2)}';
+    }
+    return s;
+  }
+
+  /// 校验缓存文件是否真的是图片（避免把 403/HTML 错误页当成图片永久缓存）
+  static bool looksLikeImageFile(String? path) {
+    if (path == null || path.isEmpty) {
+      return false;
+    }
+    try {
+      final file = File(path);
+      if (!file.existsSync() || file.lengthSync() < 12) {
+        return false;
+      }
+      final raf = file.openSync();
+      try {
+        final b = raf.readSync(16);
+        if (b.length < 4) {
+          return false;
+        }
+        // JPEG
+        if (b[0] == 0xFF && b[1] == 0xD8) {
+          return true;
+        }
+        // PNG
+        if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
+          return true;
+        }
+        // GIF
+        if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
+          return true;
+        }
+        // WEBP: RIFF....WEBP
+        if (b.length >= 12 &&
+            b[0] == 0x52 &&
+            b[1] == 0x49 &&
+            b[2] == 0x46 &&
+            b[3] == 0x46 &&
+            b[8] == 0x57 &&
+            b[9] == 0x45 &&
+            b[10] == 0x42 &&
+            b[11] == 0x50) {
+          return true;
+        }
+        // BMP
+        if (b[0] == 0x42 && b[1] == 0x4D) {
+          return true;
+        }
+        // AVIF / HEIC: ....ftyp
+        if (b.length >= 8 &&
+            b[4] == 0x66 &&
+            b[5] == 0x74 &&
+            b[6] == 0x79 &&
+            b[7] == 0x70) {
+          return true;
+        }
+        return false;
+      } finally {
+        raf.closeSync();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 请求图片流；失败时（如防盗链 403）自动换几种请求头重试：
+  /// 原请求头 -> 去掉 Referer -> 用图片域名作为 Referer
+  Future<Response<ResponseBody>> _requestImageStream({
+    required String url,
+    dynamic data,
+    String method = 'GET',
+    Map<String, dynamic>? headers,
+  }) async {
+    final baseHeaders = <String, dynamic>{
+      'user-agent': webUA,
+      ...?headers,
+    };
+    final variants = <Map<String, dynamic>>[Map.of(baseHeaders)];
+    final hasReferer =
+        baseHeaders.keys.any((k) => k.toLowerCase() == 'referer');
+    if (hasReferer) {
+      variants.add(Map<String, dynamic>.from(baseHeaders)
+        ..removeWhere((k, v) => k.toLowerCase() == 'referer'));
+    }
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.host.isNotEmpty) {
+      final withRef = Map<String, dynamic>.from(baseHeaders)
+        ..removeWhere((k, v) => k.toLowerCase() == 'referer');
+      withRef['referer'] = '${uri.scheme}://${uri.host}/';
+      if (!hasReferer) {
+        variants.add(withRef);
+      }
+    }
+    Object? lastError;
+    for (final h in variants) {
+      try {
+        return await dio.request<ResponseBody>(url,
+            data: data,
+            options: Options(
+                method: method,
+                headers: h,
+                responseType: ResponseType.stream));
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError!;
+  }
+
   final dio = logDio(BaseOptions())
     ..interceptors.addAll([
       CookieManagerSql(SingleInstanceCookieJar.instance!),
@@ -64,8 +192,9 @@ class ImageManager {
   int ehgtLoading = 0;
 
   /// 获取图片, 适用于没有任何限制的图片链接
-  Stream<DownloadProgress> getImage(final String url,
+  Stream<DownloadProgress> getImage(final String rawUrl,
       [Map<String, String>? headers]) async* {
+    final url = normalizeImageUrl(rawUrl);
     await wait(url);
     loadingItems[url] = DownloadProgress(0, 1, url, "");
     CachingFile? caching;
@@ -74,11 +203,15 @@ class ImageManager {
     try {
       final key = url;
       var cache = await CacheManager().findCache(key);
-      if (cache != null) {
+      if (cache != null && looksLikeImageFile(cache)) {
         yield DownloadProgress(
             1, 1, url, cache, null, CacheManager().getType(key));
         loadingItems.remove(url);
         return;
+      }
+      if (cache != null) {
+        // 缓存内容不是有效图片（例如之前保存了错误页），删除后重新下载
+        await CacheManager().delete(key);
       }
 
       final cachingFile = await CacheManager().openWrite(key);
@@ -106,9 +239,10 @@ class ImageManager {
           countedEhgt = true;
         }
       }
-      var dioRes = await dio.get<ResponseBody>(realUrl,
-          options:
-              Options(responseType: ResponseType.stream, headers: headers));
+      var dioRes = await _requestImageStream(
+        url: realUrl,
+        headers: headers,
+      );
       if (dioRes.data == null) {
         throw Exception("Empty Data");
       }
@@ -639,7 +773,8 @@ class ImageManager {
   }
 
   Stream<DownloadProgress> getCustomImage(
-      String url, String comicId, String epId, String sourceKey) async* {
+      String rawUrl, String comicId, String epId, String sourceKey) async* {
+    final url = normalizeImageUrl(rawUrl);
     final source = ComicSource.find(sourceKey) ??
         (throw "Unknown Comic Source $sourceKey");
     final config = source.getImageLoadingConfig == null
@@ -660,20 +795,24 @@ class ImageManager {
       await wait(cacheKey);
       loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
       var cache = await CacheManager().findCache(cacheKey);
-      if (cache != null) {
+      if (cache != null && looksLikeImageFile(cache)) {
         yield DownloadProgress(
             1, 1, cacheKey, cache, null, CacheManager().getType(cacheKey));
         return;
       }
+      if (cache != null) {
+        await CacheManager().delete(cacheKey);
+      }
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      var res = await _requestImageStream(
+          url: normalizeImageUrl((config['url'] ?? url).toString()),
           data: config['data'],
-          options: Options(
-              method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
-              responseType: ResponseType.stream));
+          method: config['method'] ?? 'GET',
+          headers: config['headers'] is Map
+              ? Map<String, dynamic>.from(config['headers'] as Map)
+              : null);
 
       final imageData = BytesBuilder();
 
@@ -766,17 +905,21 @@ class ImageManager {
     });
   }
 
-  Stream<DownloadProgress> getCustomThumbnail(String url, String sourceKey,
+  Stream<DownloadProgress> getCustomThumbnail(String rawUrl, String sourceKey,
       [Map<String, String>? headers]) async* {
+    final url = normalizeImageUrl(rawUrl);
     var cacheKey = "$sourceKey$url";
     await wait(cacheKey);
     loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
 
     var cache = await CacheManager().findCache(cacheKey);
-    if (cache != null) {
+    if (cache != null && looksLikeImageFile(cache)) {
       yield DownloadProgress(1, 1, cacheKey, cache);
       loadingItems.remove(cacheKey);
       return;
+    }
+    if (cache != null) {
+      await CacheManager().delete(cacheKey);
     }
 
     CachingFile? caching;
@@ -798,12 +941,13 @@ class ImageManager {
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      var res = await _requestImageStream(
+          url: normalizeImageUrl((config['url'] ?? url).toString()),
           data: config['data'],
-          options: Options(
-              method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
-              responseType: ResponseType.stream));
+          method: config['method'] ?? 'GET',
+          headers: config['headers'] is Map
+              ? Map<String, dynamic>.from(config['headers'] as Map)
+              : null);
 
       final imageData = BytesBuilder();
 

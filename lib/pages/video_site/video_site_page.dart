@@ -88,7 +88,7 @@ class _VideoSitePageState extends State<VideoSitePage>
     final site = _site;
     final oldBase = VideoSiteState.baseUrlFor(site);
     try {
-      final budget = Duration(seconds: initial ? 12 : 9);
+      final budget = Duration(seconds: initial ? 16 : 12);
       if (site == kVideoSiteHj) {
         final discovered = await HjLineDiscovery.discover(force: true)
             .timeout(budget);

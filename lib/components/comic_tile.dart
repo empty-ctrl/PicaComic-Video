@@ -960,15 +960,19 @@ class CustomComicTile extends ComicTile {
   int? get pages => comic.pages;
 
   @override
-  Widget get image => AnimatedImage(
-    image: StreamImageProvider(
-            () =>
-            ImageManager().getCustomThumbnail(comic.cover, comic.sourceKey),
-        comic.id),
-    fit: BoxFit.cover,
-    width: double.infinity,
-    height: double.infinity,
-  );
+  Widget get image {
+    // 规范化封面地址（协议相对/重复协议等），并用「源+封面」作为图片 key：
+    // 既避免不同源同 id 漫画互相串图，也让解码失败时能正确清除坏缓存
+    final cover = ImageManager.normalizeImageUrl(comic.cover);
+    return AnimatedImage(
+      image: StreamImageProvider(
+          () => ImageManager().getCustomThumbnail(cover, comic.sourceKey),
+          "${comic.sourceKey}$cover"),
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+    );
+  }
 
   @override
   void onTap_() {
