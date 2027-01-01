@@ -78,9 +78,9 @@ final thisHentaiSource = ComicSource.named(
           ));
         }
         if (parts.isEmpty) {
-          return const Res.error('加载失败，请检查网络后重试');
+          return const Res<List<ExplorePagePart>>.error('加载失败，请检查网络后重试');
         }
-        return Res(parts);
+        return Res<List<ExplorePagePart>>(parts);
       },
     ),
   ],

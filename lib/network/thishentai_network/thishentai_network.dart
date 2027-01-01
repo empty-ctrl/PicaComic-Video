@@ -95,7 +95,8 @@ class ThisHentaiNetwork {
       if (m != null) {
         id = m.group(1)!;
       }
-      final link = card.querySelector('a.title-a, a.cov-a');
+      final link =
+          card.querySelector('a.title-a') ?? card.querySelector('a.cov-a');
       if (id.isEmpty && link != null) {
         final mm = RegExp(r'/comics/(\d+)/detail')
             .firstMatch(link.attributes['href'] ?? '');
@@ -197,7 +198,7 @@ class ThisHentaiNetwork {
     final path = '/zh-Hans/comics?$q&per_page=$perPage&page=$page';
     final html = await _getHtml(path);
     if (html == null) {
-      return const Res.error('加载失败，请检查网络后重试');
+      return const Res<List<BaseComic>>.error('加载失败，请检查网络后重试');
     }
     final comics = parseComics(html);
     final total = parseTotalPages(html, page);
@@ -233,7 +234,7 @@ class ThisHentaiNetwork {
         '&per_page=$perPage&sort=added_desc&page=$page';
     final html = await _getHtml(path);
     if (html == null) {
-      return const Res.error('加载失败，请检查网络后重试');
+      return const Res<List<BaseComic>>.error('加载失败，请检查网络后重试');
     }
     final comics = parseComics(html);
     final total = parseTotalPages(html, page);
@@ -404,7 +405,7 @@ class ThisHentaiNetwork {
     final html = results[0] as String?;
     final pages = (results[1] as List<String>?) ?? const <String>[];
     if (html == null) {
-      return const Res.error('加载失败，请检查网络后重试');
+      return const Res<ComicInfoData>.error('加载失败，请检查网络后重试');
     }
     try {
       final info = parseDetail(html, id, pages);
@@ -447,7 +448,7 @@ class ThisHentaiNetwork {
   static Future<Res<List<String>>> fetchPages(String id, String? ep) async {
     final pages = await getPages(id);
     if (pages == null || pages.isEmpty) {
-      return const Res.error('加载失败，请检查网络后重试');
+      return const Res<List<String>>.error('加载失败，请检查网络后重试');
     }
     return Res(List<String>.from(pages));
   }
